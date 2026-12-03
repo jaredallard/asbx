@@ -1,0 +1,37 @@
+name: cleanup-images
+
+on:
+  schedule:
+    # Stay above rebuild-image by at least an hour.
+    - cron: "0 8 * * *"
+  workflow_dispatch:
+    inputs:
+      dry-run:
+        description: "Only log what would be deleted"
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+env:
+  REAL_GITHUB_TOKEN: ${{ secrets.GH_PACKAGES_WRITE }}
+
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest-multiarch
+    steps:
+      - uses: dataaxiom/ghcr-cleanup-action@v1
+        with:
+          token: ${{ env.REAL_GITHUB_TOKEN }}
+          # Running on Forgejo, need to explicitly set to Github.
+          github-api-url: https://api.github.com
+          registry-url: https://ghcr.io/
+          owner: jaredallard
+          package: asbx
+          delete-untagged: true
+          delete-orphaned-images: true
+          validate: true
+          dry-run: ${{ inputs.dry-run || false }}
