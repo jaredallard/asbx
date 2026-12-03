@@ -24,9 +24,9 @@ import (
 
 	"charm.land/lipgloss/v2"
 	"git.rgst.io/jaredallard/asbx/internal/term"
-	"github.com/alecthomas/chroma/v2"
-	"github.com/alecthomas/chroma/v2/formatters"
-	"github.com/alecthomas/chroma/v2/styles"
+	"github.com/alecthomas/chroma/v3"
+	"github.com/alecthomas/chroma/v3/formatters"
+	"github.com/alecthomas/chroma/v3/styles"
 	"github.com/aymanbagabas/go-udiff"
 )
 
@@ -75,19 +75,30 @@ var yamlLexer = chroma.MustNewXMLLexer(lexerFS, "embed/yaml.xml")
 // highlight returns the lines of text, without their newlines, syntax
 // highlighted as YAML in true color, to be reduced to the terminal's
 // colors when the frame is rendered.
-func highlight(text string) ([]string, error) {
+func highlight(text string) (lines []string, err error) {
 	formatter := formatters.TTY16m
 	style := styles.Get("monokai")
 
+	// Tokens are lexed lazily as they're ranged over, and lexing that
+	// fails partway through panics, so it's returned as an error.
+	defer func() {
+		if r := recover(); r != nil {
+			if rerr, ok := r.(error); ok {
+				err = rerr
+			} else {
+				err = fmt.Errorf("%v", r)
+			}
+		}
+	}()
+
 	// The whole text is tokenised at once, rather than each line, so
 	// that values spanning lines are highlighted correctly.
-	it, err := yamlLexer.Tokenise(nil, text)
+	it, err := yamlLexer.Tokenise(text)
 	if err != nil {
 		return nil, err
 	}
 
-	var lines []string
-	for _, tokens := range chroma.SplitTokensIntoLines(it.Tokens()) {
+	for tokens := range chroma.SplitTokensIntoLines(it) {
 		last := &tokens[len(tokens)-1]
 		last.Value = strings.TrimSuffix(last.Value, "\n")
 
