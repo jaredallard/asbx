@@ -9,9 +9,7 @@ svu = "3.4.4"
 git-cliff = "2.14.2"
 ## <<Stencil::Block(extraTools)>>
 # Records the README's demo, see the demo task.
-vhs = "0.12.2"
-# No macOS builds, use brew install ttyd there.
-ttyd = { version = "1.7.7", os = ["linux", "windows"] }
+vhs = "2.0.0"
 cosign = "3.1.6"
 ## <</Stencil::Block>>
 
