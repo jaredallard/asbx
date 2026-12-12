@@ -71,21 +71,71 @@ RUN <<EOF
 	"$host-strip" /out/usr/local/bin/* /out/usr/local/libexec/*
 EOF
 
-FROM ubuntu:resolute
+# Downloads everything the image fetches over HTTPS using the native
+# arch. Speeds up builds a bit + fixes an issue w/ QEMU (sometimes)
+# failing.
+FROM --platform=$BUILDPLATFORM ubuntu:resolute AS downloads
 
 SHELL [ "/usr/bin/env", "bash", "-c" ]
 
-# Install mise
+# The key mise.jdx.dev/deb is signed with, as extrepo pinned it.
+ARG MISE_KEY_FINGERPRINT=24853EC9F655CE80B48E6C3A8B81C9D17413A06D
+
+ARG TARGETARCH
 RUN <<EOF
 	set -euo pipefail
 
 	apt-get update
-	apt-get install -y --no-install-recommends software-properties-common
+	apt-get install -y --no-install-recommends ca-certificates curl gnupg
 
-	apt-get install -y --no-install-recommends extrepo
-	extrepo enable mise
-	apt-get update -y
-	apt-get install -y --no-install-recommends mise
+	# mise's apt repository, /out is copied into the image.
+	export GNUPGHOME="$(mktemp -d)"
+	curl -fsSL https://mise.jdx.dev/gpg-key.pub | gpg --batch --import
+	install -d /out/etc/apt/keyrings /out/etc/apt/sources.list.d
+	gpg --batch --armor --export "$MISE_KEY_FINGERPRINT" >/out/etc/apt/keyrings/mise.asc
+	if [[ ! -s /out/etc/apt/keyrings/mise.asc ]]; then
+		echo "mise's key isn't $MISE_KEY_FINGERPRINT" >&2
+		exit 1
+	fi
+	printf '%s\n' \
+		'Types: deb' \
+		'URIs: https://mise.jdx.dev/deb' \
+		'Suites: stable' \
+		'Components: main' \
+		'Signed-By: /etc/apt/keyrings/mise.asc' \
+		>/out/etc/apt/sources.list.d/mise.sources
+	cp -R /out/etc/apt/. /etc/apt/
+
+	# mise for $TARGETARCH, from only mise's repository. /debs is
+	# bind-mounted into the image's stage to install from.
+	install -d /debs
+	cd /debs
+	apt_opts=(
+		-o Dir::Etc::SourceList=/dev/null
+		-o Dir::Etc::SourceParts=/out/etc/apt/sources.list.d
+		-o "APT::Architecture=$TARGETARCH"
+		-o "APT::Architectures::=$TARGETARCH"
+	)
+	apt-get "${apt_opts[@]}" update
+	apt-get "${apt_opts[@]}" download mise
+	mv mise_*.deb mise.deb
+
+	# Google Chrome, for agents to use for browser based testing.
+	curl -fsSLo google-chrome.deb \
+		"https://dl.google.com/linux/direct/google-chrome-stable_current_$TARGETARCH.deb"
+EOF
+
+FROM ubuntu:resolute
+
+SHELL [ "/usr/bin/env", "bash", "-c" ]
+
+# Install mise. Its apt repository is added at the end, see downloads.
+RUN --mount=type=bind,from=downloads,source=/debs,target=/tmp/debs <<EOF
+	set -euo pipefail
+
+	apt-get update
+	apt-get install -y --no-install-recommends software-properties-common \
+		/tmp/debs/mise.deb
 EOF
 
 # Install system packages
@@ -139,14 +189,11 @@ COPY --chmod=0755 rootfs/podman-disabled.sh /opt/asbx/podman-disabled/podman
 RUN ln -s podman /opt/asbx/podman-disabled/docker
 
 # Install Google Chrome for agents to use for browser based testing.
-RUN <<EOF
-	set -euo pipefail
+RUN --mount=type=bind,from=downloads,source=/debs,target=/tmp/debs \
+	apt-get install -y /tmp/debs/google-chrome.deb
 
-	file_name="google-chrome-stable_current_$(dpkg --print-architecture).deb"
-	wget "https://dl.google.com/linux/direct/$file_name"
-	apt install -y "./$file_name"
-	rm "$file_name"
-EOF
+# mise's apt repository
+COPY --from=downloads /out/ /
 
 # Assign the existing ubuntu user to the sudoers
 RUN <<EOF
