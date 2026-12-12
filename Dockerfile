@@ -36,7 +36,7 @@ RUN <<EOF
 	fi
 
 	apt-get update
-	apt-get install -y --no-install-recommends ca-certificates curl gnupg \
+	apt-get install -y --no-install-recommends ca-certificates curl gnupg make \
 		"$toolchain" "libssl-dev:$TARGETARCH" "zlib1g-dev:$TARGETARCH"
 
 	version="${OPENSSH_TAG#V_}"
