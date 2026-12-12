@@ -1,3 +1,76 @@
+# Ubuntu's OpenSSH is too old for ML-DSA (ssh-mldsa44-ed25519) keys,
+# which OpenSSH enables by default since 10.6p1. We build OpenSSH from
+# source to support them.
+FROM --platform=$BUILDPLATFORM ubuntu:resolute AS openssh
+
+SHELL [ "/usr/bin/env", "bash", "-c" ]
+
+# The openssh/openssh-portable tag to build, (e.g., V_10_6_P2 is 10.6p2).
+ARG OPENSSH_TAG=V_10_6_P2
+ARG OPENSSH_RELEASE_KEY=7168B983815A5EEF59A4ADFD2A3F414E736060BA
+
+ARG TARGETARCH
+RUN <<EOF
+	set -euo pipefail
+
+	# triplet prints the GNU triplet of a Debian architecture.
+	triplet() {
+		case "$1" in
+		amd64) echo x86_64-linux-gnu ;;
+		arm64) echo aarch64-linux-gnu ;;
+		*)
+			echo "unsupported architecture: $1" >&2
+			return 1
+			;;
+		esac
+	}
+
+	build_arch=$(dpkg --print-architecture)
+	build=$(triplet "$build_arch")
+	host=$(triplet "$TARGETARCH")
+
+	toolchain=build-essential
+	if [[ $TARGETARCH != "$build_arch" ]]; then
+		dpkg --add-architecture "$TARGETARCH"
+		toolchain="crossbuild-essential-$TARGETARCH"
+	fi
+
+	apt-get update
+	apt-get install -y --no-install-recommends ca-certificates curl gnupg \
+		"$toolchain" "libssl-dev:$TARGETARCH" "zlib1g-dev:$TARGETARCH"
+
+	version="${OPENSSH_TAG#V_}"
+	version="${version/_P/p}"
+	version="${version//_/.}"
+
+	cd "$(mktemp -d)"
+	base=https://cdn.openbsd.org/pub/OpenBSD/OpenSSH
+	curl -fsSLO "$base/RELEASE_KEY.asc"
+	curl -fsSLO "$base/portable/openssh-$version.tar.gz"
+	curl -fsSLO "$base/portable/openssh-$version.tar.gz.asc"
+
+	export GNUPGHOME="$PWD/gnupg"
+	install -d -m 0700 "$GNUPGHOME"
+	gpg --batch --import RELEASE_KEY.asc
+	gpg --batch --export "$OPENSSH_RELEASE_KEY" >trusted.gpg
+	gpgv --keyring ./trusted.gpg "openssh-$version.tar.gz.asc" "openssh-$version.tar.gz"
+
+	tar xzf "openssh-$version.tar.gz"
+	cd "openssh-$version"
+
+	./configure --build="$build" --host="$host" \
+		--prefix=/usr/local --sysconfdir=/etc/ssh --disable-strip
+	make -j"$(nproc)"
+	make install-nokeys DESTDIR=/out
+
+	# Only the client tools are used, drop the server, man pages, and
+	# ssh-keysign.
+	rm -rf /out/usr/local/sbin /out/usr/local/share/man /out/var \
+		/out/usr/local/libexec/{sshd-*,sftp-server,ssh-keysign} \
+		/out/etc/ssh/{sshd_config,moduli}
+	"$host-strip" /out/usr/local/bin/* /out/usr/local/libexec/*
+EOF
+
 FROM ubuntu:resolute
 
 SHELL [ "/usr/bin/env", "bash", "-c" ]
@@ -19,9 +92,14 @@ EOF
 RUN <<EOF
 	set -euo pipefail
 
-	apt-get install -y sudo jq curl wget net-tools dnsutils git openssh-client build-essential \
+	apt-get install -y sudo jq curl wget net-tools dnsutils git build-essential \
 		zip unzip 7zip
+
+	# git recommends Ubuntu's OpenSSH, ours (below) replaces it.
+	apt-get purge -y openssh-client
 EOF
+
+COPY --from=openssh /out/ /
 
 # Where Podman keeps its runtime state and API socket.
 ENV XDG_RUNTIME_DIR=/run/user/1000

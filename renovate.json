@@ -2,6 +2,16 @@
 	"$schema": "https://docs.renovatebot.com/renovate-schema.json",
 	"extends": ["github>jaredallard/jaredallard:renovate.json5"],
 	// <<Stencil::Block(custom)>>
-
+	"customManagers": [
+		{
+			// OpenSSH built in the Dockerfile, see its OPENSSH_TAG.
+			"customType": "regex",
+			"managerFilePatterns": ["/(^|/)Dockerfile$/"],
+			"matchStrings": ["ARG OPENSSH_TAG=(?<currentValue>\\S+)"],
+			"datasourceTemplate": "github-tags",
+			"depNameTemplate": "openssh/openssh-portable",
+			"versioningTemplate": "regex:^V_(?<major>\\d+)_(?<minor>\\d+)_P(?<patch>\\d+)$",
+		},
+	],
 	// <</Stencil::Block>>
 }
