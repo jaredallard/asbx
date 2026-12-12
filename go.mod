@@ -17,7 +17,7 @@ require (
 	github.com/hashicorp/yamux v0.1.2
 	github.com/sigstore/sigstore v1.11.4
 	github.com/sigstore/sigstore-go v1.4.1
-	github.com/urfave/cli/v3 v3.14.0
+	github.com/urfave/cli/v3 v3.15.0
 	go.rgst.io/jaredallard/cmdexec/v2 v2.1.0
 	go.yaml.in/yaml/v4 v4.0.0
 	google.golang.org/protobuf v1.36.12
