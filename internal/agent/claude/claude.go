@@ -19,13 +19,17 @@
 package claude
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/crc32"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 
 	"git.rgst.io/jaredallard/asbx/internal/config"
 	"git.rgst.io/jaredallard/asbx/internal/docker"
@@ -74,6 +78,98 @@ func managedSettingsPath(goos string) (string, error) {
 	default:
 		return "", fmt.Errorf("claude.mirror_managed_settings isn't supported on %s", goos)
 	}
+}
+
+// gatewayEnv are the managed settings' env vars that route Claude Code
+// through the LiteLLM gateway, which Remote Control refuses to run
+// behind.
+var gatewayEnv = []string{"ANTHROPIC_BASE_URL", "RGST_LITELLM_PROXY"}
+
+// gatewayHelper is the managed setting that runs the command adding the
+// LiteLLM key to every request. Without the gateway, that would send the
+// key to Anthropic, and it reads it with op when LITELLM_API_KEY isn't
+// set, which the sandbox refuses.
+const gatewayHelper = "policyHelper"
+
+// remoteControl reports whether args run Claude Code with Remote
+// Control, through the remote-control command or the --remote-control
+// flag. Their aliases aren't recognized.
+func remoteControl(args []string) bool {
+	if len(args) > 0 && args[0] == "remote-control" {
+		return true
+	}
+
+	for _, arg := range args {
+		// Everything after it is the prompt.
+		if arg == "--" {
+			return false
+		}
+
+		if name, _, _ := strings.Cut(arg, "="); name == "--remote-control" {
+			return true
+		}
+	}
+
+	return false
+}
+
+// withoutGateway returns the managed settings data without
+// gatewayHelper and the env vars in gatewayEnv. Everything else is kept
+// as it was.
+func withoutGateway(data []byte) ([]byte, error) {
+	var settings map[string]json.RawMessage
+	if err := json.Unmarshal(data, &settings); err != nil {
+		return nil, err
+	}
+
+	delete(settings, gatewayHelper)
+
+	if raw, ok := settings["env"]; ok {
+		var env map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &env); err != nil {
+			return nil, fmt.Errorf("env: %w", err)
+		}
+
+		for _, name := range gatewayEnv {
+			delete(env, name)
+		}
+
+		raw, err := json.Marshal(env)
+		if err != nil {
+			return nil, err
+		}
+
+		settings["env"] = raw
+	}
+
+	return json.MarshalIndent(settings, "", "  ")
+}
+
+// remoteControlSettings writes the managed settings at path, without
+// the gateway, into dir, only readable by the user, and returns the
+// file's path. It's named after its checksum, so a file another run has
+// mounted is never rewritten.
+func remoteControlSettings(path, dir string) (string, error) {
+	data, err := os.ReadFile(path) //nolint:gosec // Why: the host's managed settings.
+	if err != nil {
+		return "", err
+	}
+
+	data, err = withoutGateway(data)
+	if err != nil {
+		return "", fmt.Errorf("failed to remove the gateway from %s: %w", path, err)
+	}
+
+	out := filepath.Join(dir, fmt.Sprintf("managed-settings-remote-control-%08x.json", crc32.ChecksumIEEE(data)))
+	if existing, err := os.ReadFile(out); err == nil && bytes.Equal(existing, data) { //nolint:gosec // Why: asbx's own cache file.
+		return out, nil
+	}
+
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+
+	return out, os.WriteFile(out, data, 0o600) //nolint:gosec // Why: asbx's own cache file.
 }
 
 // mountConfig mounts the host's Claude configuration for the
@@ -125,6 +221,22 @@ func (a *Agent) Configure(_ context.Context, host *sandbox.Host, run *docker.Run
 		if _, err := os.Stat(path); err != nil {
 			host.Warn("claude.mirror_managed_settings is enabled but %s doesn't exist", path)
 		} else {
+			// Remote Control won't run behind a gateway, so it's left out of
+			// the settings for Remote Control sessions only.
+			if remoteControl(host.Args) {
+				cacheDir, err := os.UserCacheDir()
+				if err != nil {
+					return err
+				}
+
+				path, err = remoteControlSettings(path, filepath.Join(cacheDir, "asbx"))
+				if err != nil {
+					return err
+				}
+
+				host.Note("the LiteLLM gateway is disabled for this Remote Control session")
+			}
+
 			run.Mount(path, "/etc/claude-code/managed-settings.json", true)
 		}
 	}
@@ -187,8 +299,14 @@ func asbxHome(home string) string {
 }
 
 // Secrets returns Claude Code's OAuth token and LiteLLM key. The user
-// is offered to create the token's item when it's the default.
+// is offered to create the token's item when it's the default. Remote
+// Control sessions get neither: it needs the login from /login, which
+// the token would take precedence over, and won't use the gateway.
 func (a *Agent) Secrets(host *sandbox.Host) []sandbox.Secret {
+	if remoteControl(host.Args) {
+		return nil
+	}
+
 	cfg := host.Config.Claude
 
 	return []sandbox.Secret{

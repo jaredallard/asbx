@@ -71,6 +71,10 @@ type Host struct {
 	// Config is the user's configuration overridden by the project's.
 	Config *config.Config
 
+	// Args are the arguments the agent is run with, for agents whose
+	// setup depends on them.
+	Args []string
+
 	// notices are the messages for the user from setting up the sandbox,
 	// shown when it starts.
 	notices []notice

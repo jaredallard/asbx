@@ -1,6 +1,7 @@
 package claude
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
@@ -219,4 +220,131 @@ func TestConfigureHomeInvalid(t *testing.T) {
 // Code's configuration directory in the container.
 func isConfigDirEnv(arg string) bool {
 	return arg == "CLAUDE_CONFIG_DIR="+containerHome
+}
+
+// TestRemoteControl verifies that Remote Control is recognized from the
+// remote-control command or the --remote-control flag, but not from
+// their aliases, other flags or the prompt.
+func TestRemoteControl(t *testing.T) {
+	tests := []struct {
+		name string
+		args []string
+		want bool
+	}{
+		{"command", []string{"remote-control"}, true},
+		{"command with flags", []string{"remote-control", "--spawn", "worktree", "--name", "x"}, true},
+		{"flag", []string{"--remote-control"}, true},
+		{"flag with name", []string{"--remote-control=name"}, true},
+		{"flag after others", []string{"--model", "opus", "--remote-control"}, true},
+		{"no args", nil, false},
+		{"prompt", []string{"-p", "hi"}, false},
+		{"command alias", []string{"rc"}, false},
+		{"flag alias", []string{"--rc"}, false},
+		{"name prefix flag", []string{"--remote-control-session-name-prefix", "x"}, false},
+		{"after --", []string{"--", "--remote-control"}, false},
+		{"prompt named remote-control", []string{"-p", "remote-control"}, false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, remoteControl(tt.args), tt.want)
+		})
+	}
+}
+
+// managedSettings are managed settings that route Claude Code through
+// a LiteLLM gateway.
+const managedSettings = `{
+  "attribution": {"commit": "", "pr": ""},
+  "companyAnnouncements": ["hello <world> & co"],
+  "policyHelper": {"path": "/opt/rgst-managed/claude-litellm-policy", "timeoutMs": 60000},
+  "env": {
+    "ANTHROPIC_BASE_URL": "https://litellm.example.com",
+    "RGST_LITELLM_PROXY": "1",
+    "API_TIMEOUT_MS": "600000"
+  }
+}`
+
+// unmarshal returns data decoded into an any, for comparing JSON
+// regardless of its formatting.
+func unmarshal(t *testing.T, data []byte) any {
+	t.Helper()
+
+	var v any
+	assert.NilError(t, json.Unmarshal(data, &v))
+
+	return v
+}
+
+// TestWithoutGateway verifies that only the gateway's env vars and its
+// policy helper are removed from the managed settings, and everything
+// else is kept.
+func TestWithoutGateway(t *testing.T) {
+	got, err := withoutGateway([]byte(managedSettings))
+	assert.NilError(t, err)
+
+	want := unmarshal(t, []byte(managedSettings)).(map[string]any)
+	delete(want, "policyHelper")
+	env := want["env"].(map[string]any)
+	delete(env, "ANTHROPIC_BASE_URL")
+	delete(env, "RGST_LITELLM_PROXY")
+
+	assert.DeepEqual(t, unmarshal(t, got), any(want))
+}
+
+// TestWithoutGatewayNoEnv verifies that managed settings without env
+// are kept, other than the policy helper.
+func TestWithoutGatewayNoEnv(t *testing.T) {
+	got, err := withoutGateway([]byte(`{"attribution": {"commit": ""}, "policyHelper": {"path": "/x"}}`))
+	assert.NilError(t, err)
+	assert.DeepEqual(t, unmarshal(t, got), unmarshal(t, []byte(`{"attribution": {"commit": ""}}`)))
+}
+
+// TestRemoteControlSettings verifies that the managed settings without
+// the gateway are written only readable by the user, and that the same
+// settings reuse the same file.
+func TestRemoteControlSettings(t *testing.T) {
+	src := filepath.Join(t.TempDir(), "managed-settings.json")
+	assert.NilError(t, os.WriteFile(src, []byte(managedSettings), 0o600))
+
+	dir := filepath.Join(t.TempDir(), "asbx")
+	path, err := remoteControlSettings(src, dir)
+	assert.NilError(t, err)
+	assert.Equal(t, filepath.Dir(path), dir)
+
+	info, err := os.Stat(path)
+	assert.NilError(t, err)
+	assert.Equal(t, info.Mode().Perm(), os.FileMode(0o600))
+
+	data, err := os.ReadFile(path)
+	assert.NilError(t, err)
+	want, err := withoutGateway([]byte(managedSettings))
+	assert.NilError(t, err)
+	assert.Equal(t, string(data), string(want))
+
+	again, err := remoteControlSettings(src, dir)
+	assert.NilError(t, err)
+	assert.Equal(t, again, path)
+}
+
+// secretEnvs returns the env vars of secrets.
+func secretEnvs(secrets []sandbox.Secret) []string {
+	var envs []string
+	for _, secret := range secrets {
+		envs = append(envs, secret.Env)
+	}
+
+	return envs
+}
+
+// TestSecretsRemoteControl verifies that Remote Control sessions get
+// neither the LiteLLM key nor the OAuth token, and other sessions get
+// both.
+func TestSecretsRemoteControl(t *testing.T) {
+	cfg := config.Default()
+	host := &sandbox.Host{Config: &cfg}
+	assert.DeepEqual(t, secretEnvs(New().Secrets(host)), []string{"LITELLM_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"})
+
+	host.Args = []string{"remote-control", "--name", "x"}
+	assert.Equal(t, len(New().Secrets(host)), 0)
 }

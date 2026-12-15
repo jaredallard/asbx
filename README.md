@@ -264,6 +264,39 @@ kept depends on `claude.home`:
   project that uses `asbx`. It starts empty, your `~/.claude` isn't
   used. Remove the directory to start over.
 
+### Remote Control
+
+[Remote Control](https://code.claude.com/docs/en/remote-control) lets
+you drive a sandboxed Claude Code session from claude.ai/code. Run it in
+tmux, so it outlives your terminal:
+
+```bash
+asbx remote-control --spawn worktree --name <name>
+```
+
+`asbx remote-control --continue` reattaches to the last session started
+in this directory, for about 4 hours.
+
+Remote Control needs:
+
+- **A claude.ai login**: a full `/login`, kept in `.credentials.json`. A
+  `claude setup-token` token (`CLAUDE_CODE_OAUTH_TOKEN`) isn't enough.
+- **No gateway**: it won't run when `ANTHROPIC_BASE_URL` points anywhere
+  but the Anthropic API.
+- **Neither `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` nor
+  `CLAUDE_CODE_DISABLE_FEATURE_FLAGS`** set. `DISABLE_TELEMETRY` is fine.
+
+For `remote-control` and `--remote-control` (not their aliases), asbx
+removes `policyHelper`, `env.ANTHROPIC_BASE_URL` and
+`env.RGST_LITELLM_PROXY` from the managed settings
+`claude.mirror_managed_settings` mounts, and passes neither
+`LITELLM_API_KEY` nor `CLAUDE_CODE_OAUTH_TOKEN`. The policy helper only
+adds the LiteLLM key to requests, which would otherwise go to Anthropic.
+Other sessions still use the gateway.
+
+Remote Control exits after about 10 minutes offline, so on macOS keep
+your Mac awake with `caffeinate -i asbx remote-control ...`.
+
 ### Codex
 
 Only the configuration in `~/.codex` (or `$CODEX_HOME`) is copied into

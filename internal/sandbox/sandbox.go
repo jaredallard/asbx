@@ -516,6 +516,8 @@ func resolveImage(ctx context.Context, t *term.Terminal) (string, error) {
 // terminal, until it exits. known are as for [Build]. A non-zero exit is
 // returned as a [docker.ExitError].
 func Run(ctx context.Context, host *Host, agent Agent, known []Agent, args []string) error {
+	host.Args = args
+
 	run, err := Build(ctx, host, agent, known)
 	if err != nil {
 		return err
