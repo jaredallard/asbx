@@ -27,6 +27,9 @@ type fakeAgent struct {
 
 	// secrets are its secrets.
 	secrets []Secret
+
+	// network is what it connects to.
+	network []string
 }
 
 // Name returns "fake".
@@ -53,6 +56,11 @@ func (a *fakeAgent) Configure(_ context.Context, _ *Host, run *docker.Run) error
 // Secrets returns a.secrets.
 func (a *fakeAgent) Secrets(*Host) []Secret {
 	return a.secrets
+}
+
+// NetworkAllowlist returns a.network.
+func (a *fakeAgent) NetworkAllowlist(*Host) []string {
+	return a.network
 }
 
 // mkfile creates path under dir, as a directory if isDir.
@@ -593,4 +601,79 @@ func TestResolveImageLocal(t *testing.T) {
 	ref, err := resolveImage(t.Context(), &term.Terminal{Out: io.Discard})
 	assert.NilError(t, err)
 	assert.Equal(t, ref, imageRepository+":"+localTag)
+}
+
+// TestBuildNetworkAllowlist verifies that with network_allowlist set,
+// even to an empty list, the container has no network but the bridge,
+// and programs in it are pointed at the proxy.
+func TestBuildNetworkAllowlist(t *testing.T) {
+	for _, entries := range [][]string{{}, {"github.com"}} {
+		host := newTestHost(t)
+		host.Config.NetworkAllowlist = &entries
+
+		run, err := Build(t.Context(), host, &fakeAgent{network: []string{"api.example.com"}}, nil)
+		assert.NilError(t, err)
+
+		args := run.Args()
+		assert.Assert(t, slices.Contains(args, "none"), "Build() args = %q", args)
+		assert.Assert(t, !slices.Contains(args, "host.docker.internal:host-gateway"), "Build() args = %q", args)
+
+		for _, env := range []string{
+			"ASBX_NET_SOCKET=/run/asbx/net.sock",
+			"HTTPS_PROXY=http://127.0.0.1:3128",
+			"https_proxy=http://127.0.0.1:3128",
+			"HTTP_PROXY=http://127.0.0.1:3128",
+			"ALL_PROXY=socks5h://127.0.0.1:3128",
+			"NO_PROXY=localhost,127.0.0.1,::1",
+		} {
+			assert.Assert(t, slices.Contains(args, env), "Build() args = %q, want %s", args, env)
+		}
+	}
+}
+
+// TestBuildNetworkUnrestricted verifies that the network is left alone
+// when network_allowlist isn't set.
+func TestBuildNetworkUnrestricted(t *testing.T) {
+	host := newTestHost(t)
+
+	run, err := Build(t.Context(), host, &fakeAgent{network: []string{"api.example.com"}}, nil)
+	assert.NilError(t, err)
+
+	args := run.Args()
+	assert.Assert(t, !slices.Contains(args, "none"), "Build() args = %q", args)
+	assert.Assert(t, !slices.Contains(args, "ASBX_NET_SOCKET=/run/asbx/net.sock"), "Build() args = %q", args)
+}
+
+// TestBuildNetworkAllowlistInvalid verifies that a bad entry, from the
+// user or the agent, stops the run.
+func TestBuildNetworkAllowlistInvalid(t *testing.T) {
+	host := newTestHost(t)
+	host.Config.NetworkAllowlist = &[]string{"*"}
+
+	_, err := Build(t.Context(), host, &fakeAgent{}, nil)
+	assert.ErrorContains(t, err, `invalid network_allowlist entry "*"`)
+
+	host = newTestHost(t)
+	host.Config.NetworkAllowlist = &[]string{}
+
+	_, err = Build(t.Context(), host, &fakeAgent{network: []string{"bad host"}}, nil)
+	assert.ErrorContains(t, err, `invalid network_allowlist entry "bad host"`)
+}
+
+// TestBuildNetworkAllowlistPodman verifies that Podman being enabled
+// with network_allowlist warns that its containers are limited too.
+func TestBuildNetworkAllowlistPodman(t *testing.T) {
+	host := newTestHost(t)
+	host.Config.NetworkAllowlist = &[]string{}
+	host.Config.PodmanEnabled = true
+
+	_, err := Build(t.Context(), host, &fakeAgent{}, nil)
+	assert.NilError(t, err)
+
+	var warned bool
+	for _, n := range host.notices {
+		warned = warned || (n.warn && strings.Contains(n.msg, "network_allowlist"))
+	}
+
+	assert.Assert(t, warned, "notices = %v", host.notices)
 }

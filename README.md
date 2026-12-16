@@ -33,6 +33,8 @@ from your local machine with sane defaults and low setup cost.
   copy to your host's clipboard, and can paste from it if enabled.
 - `xdg-open` in the container opens http(s) URLs, such as logins, in
   your host's browser.
+- The container's network can be limited to the domains and IP ranges
+  you allow, enforced by your host rather than the container.
 - Containers can be run in the container with rootless Podman, if
   enabled, without giving it access to your host's Docker or privileged
   access.
@@ -148,6 +150,7 @@ options are nested under `claude:` and `codex:` maps, as in the example.
 | `clipboard`                       | string | How the container reaches your host's clipboard: `off`, `copy` or `copy_paste`. See [Clipboard](#clipboard). Defaults to `copy`.                                       |
 | `open_urls_enabled`               | bool   | Lets `xdg-open` in the container open http(s) URLs in your host's browser. See [Opening URLs](#opening-urls). On by default.                                           |
 | `network_host`                    | bool   | Runs the container on the host's network, so it can reach every service listening on localhost. Otherwise host services are only reachable via `host.docker.internal`. |
+| `network_allowlist`               | list   | Limits the container's network to these domains, IPs and CIDRs, plus the agent's own endpoints. Unset is unrestricted. See [Network allowlist](#network-allowlist).    |
 | `podman_enabled`                  | bool   | Lets the agent run containers with rootless Podman inside the container. See [Podman](#podman).                                                                        |
 | `extra_mounts`                    | list   | Absolute paths to mount read-only at the same path inside the container.                                                                                               |
 | `claude.oauth_token_secret_ref`   | string | 1Password `op://` ref to read `CLAUDE_CODE_OAUTH_TOKEN` from. When it's the default and the item doesn't exist, asbx offers to create it. `''` passes none.            |
@@ -217,6 +220,54 @@ or other apps on your host.
 There is a small risk with enabling this since they're arbitrary URLs.
 
 It's on by default; set `open_urls_enabled: false` to turn it off.
+
+### Network allowlist
+
+With `network_allowlist` set, the container has no network of its own
+(`--network none`). Programs in it connect through a proxy that
+relays each connection to asbx on your host, over the same bridge as
+[1Password CLI](#1password-cli)'s. asbx checks where it's going
+against the list, and only connects if it's allowed. Nothing in the
+container, `sudo` included, can widen that.
+
+```yaml
+network_allowlist:
+  - github.com # only github.com, any port
+  - github.com:22 # only port 22
+  - "*.githubusercontent.com" # its subdomains, not itself
+  - registry.npmjs.org
+  - 10.0.0.0/8 # an IP or CIDR, IPv6 too ([fd00::/8]:443 with a port)
+```
+
+The endpoints the agent needs, such as `api.anthropic.com` or
+`api.openai.com` (and the gateway in your managed settings, with
+`claude.mirror_managed_settings`), are always allowed. Set it to `[]`
+to allow only those.
+
+How connections reach the proxy:
+
+- `HTTP_PROXY`, `HTTPS_PROXY` and `ALL_PROXY` (SOCKS5) are set, which
+  most tools honor: curl, git, npm, mise, Go, pip and Node.
+- `ssh`, and git over SSH, connect with a `ProxyCommand`, so allow
+  `github.com:22` to push over SSH.
+- There's no DNS in the container. Hostnames are resolved by your host,
+  so tools that resolve them themselves, or ignore the proxy variables,
+  can't connect at all.
+
+Connections are made from your host, not Docker's network, so they
+reach what your host does, such as a VPN. A hostname is only resolved
+when a domain entry allows it; IP and CIDR entries only allow IPs, so
+a hostname has to be listed too, and nothing else is ever looked up
+in DNS, which could carry data out. A domain that resolves to
+loopback, link-local or your host's own addresses is refused unless
+those IPs are listed, so a domain can't be pointed at services on your
+host.
+`host.docker.internal` is your host's loopback, and has to be listed
+itself (e.g., `host.docker.internal:5432`). It can't be combined with
+`network_host`.
+
+With `podman_enabled`, containers Podman runs can only connect through
+the proxy, with `--network host`.
 
 ### Podman
 
@@ -378,6 +429,11 @@ What it doesn't protect against:
   images you trust.
 - **Codex's sandbox**: Codex's own sandbox is disabled in the container
   in favour of asbx's.
+- **Network**: without `network_allowlist`, the agent can connect to
+  anything your Docker network can. With it, the agent can still send
+  data to everything it allows, including the agent's own endpoints,
+  and wildcard domains such as `*.githubusercontent.com` allow anything
+  hosted under them. Keep it as minimal as possible.
 - **`claude.mirror_projects`**: when enabled, sessions and memory
   written in the container are read by Claude on the host, so they can
   carry prompt injection.

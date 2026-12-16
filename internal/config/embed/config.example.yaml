@@ -57,6 +57,35 @@ open_urls_enabled: true
 # unset, host services are only reachable via `host.docker.internal`.
 network_host: false
 
+# network_allowlist when set limits the container's network to what it
+# lists. The container gets no network of its own; every connection goes
+# through asbx on your host, which only makes the ones listed here. The
+# agent's own endpoints (such as api.anthropic.com) are always allowed.
+# Each entry is one of:
+#
+# - `example.com`: only that domain.
+# - `*.example.com`: its subdomains, at any depth, but not itself.
+# - `10.1.2.3` or `10.0.0.0/8`: an IP or CIDR, IPv6 too.
+# - Any of those ending in `:port` to allow only that port, with IPv6 in
+#   brackets (e.g., `github.com:22`, `[fd00::/8]:443`).
+#
+# Programs connect through the `HTTP(S)_PROXY` and `ALL_PROXY` proxy,
+# and `ssh` through a `ProxyCommand`; there's no DNS in the container.
+# Hostnames are only resolved when a domain entry allows them; an IP or
+# CIDR entry doesn't allow the hostnames that resolve into it. Domains
+# that resolve to loopback, link-local or your host's own addresses
+# also need those IPs listed. `host.docker.internal` is your host's
+# loopback, and has to be listed itself. Can't be combined with
+# network_host. Unset means unrestricted, `[]` allows only the agent's
+# endpoints. For example:
+#
+# network_allowlist:
+#   - github.com
+#   - github.com:22
+#   - "*.githubusercontent.com"
+#   - registry.npmjs.org
+#   - 10.0.0.0/8
+
 # podman_enabled when set to true lets the agent run containers with
 # rootless Podman inside the container, through `podman` or `docker`.
 # See "Podman" in the README for what this allows.

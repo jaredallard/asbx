@@ -27,6 +27,7 @@ import (
 	"charm.land/lipgloss/v2"
 	"git.rgst.io/jaredallard/asbx/internal/clipbridge"
 	"git.rgst.io/jaredallard/asbx/internal/docker"
+	"git.rgst.io/jaredallard/asbx/internal/netbridge"
 	"git.rgst.io/jaredallard/asbx/internal/opbridge"
 	"git.rgst.io/jaredallard/asbx/internal/term"
 	"git.rgst.io/jaredallard/asbx/internal/urlbridge"
@@ -69,6 +70,18 @@ func networkMode(hostNetwork bool, goos string) string {
 	}
 
 	return mode
+}
+
+// allowlistMode returns the network mode when the network is limited to
+// an allowlist of n entries. Connections are made by the host, so
+// there's no VM to note.
+func allowlistMode(n int) string {
+	noun := "entries"
+	if n == 1 {
+		noun = "entry"
+	}
+
+	return "allowlist (" + strconv.Itoa(n) + " " + noun + ")"
 }
 
 // count returns n followed by noun, made plural when n isn't 1.
@@ -143,9 +156,11 @@ func (b *banner) render() string {
 }
 
 // newBanner returns the banner for agent running in the sandbox for
-// host, with run and allow as built for it, and secrets to be read into
-// it.
-func newBanner(host *Host, agent Agent, run *docker.Run, allow *opbridge.Allowlist, secrets []Secret) *banner {
+// host, with run, allow and network as built for it, and secrets to be
+// read into it. network is nil when the network isn't limited.
+func newBanner(
+	host *Host, agent Agent, run *docker.Run, allow *opbridge.Allowlist, network *netbridge.Allowlist, secrets []Secret,
+) *banner {
 	cfg := host.Config
 
 	workDir := host.PWD
@@ -189,11 +204,16 @@ func newBanner(host *Host, agent Agent, run *docker.Run, allow *opbridge.Allowli
 		}
 	}
 
+	mode := networkMode(cfg.NetworkHost, runtime.GOOS)
+	if network != nil {
+		mode = allowlistMode(network.Len())
+	}
+
 	return &banner{
 		version: version(),
 		agent:   agent.Name(),
 		workDir: workDir,
-		network: networkMode(cfg.NetworkHost, runtime.GOOS),
+		network: mode,
 		secrets: names,
 		extras:  extras,
 		notices: host.notices,
@@ -204,9 +224,11 @@ func newBanner(host *Host, agent Agent, run *docker.Run, allow *opbridge.Allowli
 // the sandbox for host, as for [newBanner], when it's interactive.
 // Otherwise only the notices are shown, as plain lines, so they aren't
 // lost.
-func announce(t *term.Terminal, host *Host, agent Agent, run *docker.Run, allow *opbridge.Allowlist, secrets []Secret) {
+func announce(
+	t *term.Terminal, host *Host, agent Agent, run *docker.Run, allow *opbridge.Allowlist, network *netbridge.Allowlist, secrets []Secret,
+) {
 	if t.Interactive {
-		fmt.Fprint(t.Out, t.Render(newBanner(host, agent, run, allow, secrets).render()))
+		fmt.Fprint(t.Out, t.Render(newBanner(host, agent, run, allow, network, secrets).render()))
 		return
 	}
 

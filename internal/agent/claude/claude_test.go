@@ -10,6 +10,7 @@ import (
 
 	"git.rgst.io/jaredallard/asbx/internal/config"
 	"git.rgst.io/jaredallard/asbx/internal/docker"
+	"git.rgst.io/jaredallard/asbx/internal/netbridge"
 	"git.rgst.io/jaredallard/asbx/internal/sandbox"
 	"gotest.tools/v3/assert"
 )
@@ -347,4 +348,46 @@ func TestSecretsRemoteControl(t *testing.T) {
 
 	host.Args = []string{"remote-control", "--name", "x"}
 	assert.Equal(t, len(New().Secrets(host)), 0)
+}
+
+// TestGatewayHosts verifies that the gateway's host, with its port when
+// it has one, is read from the managed settings, and that env vars that
+// aren't URLs are skipped.
+func TestGatewayHosts(t *testing.T) {
+	got, err := gatewayHosts([]byte(managedSettings))
+	assert.NilError(t, err)
+	assert.DeepEqual(t, got, []string{"litellm.example.com"})
+
+	got, err = gatewayHosts([]byte(`{"env": {"ANTHROPIC_BASE_URL": "http://10.0.0.5:4000/v1"}}`))
+	assert.NilError(t, err)
+	assert.DeepEqual(t, got, []string{"10.0.0.5:4000"})
+
+	// Other env vars that aren't strings don't stop it being read.
+	got, err = gatewayHosts([]byte(`{"env": {"ANTHROPIC_BASE_URL": "https://litellm.corp", "API_TIMEOUT_MS": 600000, "X": true}}`))
+	assert.NilError(t, err)
+	assert.DeepEqual(t, got, []string{"litellm.corp"})
+
+	got, err = gatewayHosts([]byte(`{"env": {"ANTHROPIC_BASE_URL": 1}}`))
+	assert.NilError(t, err)
+	assert.Equal(t, len(got), 0)
+
+	got, err = gatewayHosts([]byte(`{"attribution": {}}`))
+	assert.NilError(t, err)
+	assert.Equal(t, len(got), 0)
+
+	_, err = gatewayHosts([]byte(`not json`))
+	assert.Assert(t, err != nil)
+}
+
+// TestNetworkAllowlist verifies that Claude Code's endpoints are always
+// allowed, and that they're valid network_allowlist entries.
+func TestNetworkAllowlist(t *testing.T) {
+	cfg := config.Default()
+	host := &sandbox.Host{Config: &cfg}
+
+	got := New().NetworkAllowlist(host)
+	assert.DeepEqual(t, got, endpoints)
+
+	_, err := netbridge.ParseAllowlist(got)
+	assert.NilError(t, err)
 }

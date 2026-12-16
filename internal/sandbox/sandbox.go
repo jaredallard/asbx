@@ -42,6 +42,7 @@ import (
 	"git.rgst.io/jaredallard/asbx/internal/config"
 	"git.rgst.io/jaredallard/asbx/internal/docker"
 	"git.rgst.io/jaredallard/asbx/internal/image"
+	"git.rgst.io/jaredallard/asbx/internal/netbridge"
 	"git.rgst.io/jaredallard/asbx/internal/opbridge"
 	"git.rgst.io/jaredallard/asbx/internal/stdiobridge"
 	"git.rgst.io/jaredallard/asbx/internal/term"
@@ -127,6 +128,11 @@ type Agent interface {
 	// Secrets returns the secrets the agent needs for host, which are
 	// read from 1Password after the banner is shown.
 	Secrets(host *Host) []Secret
+
+	// NetworkAllowlist returns the network_allowlist entries for what
+	// the agent needs to connect to for host, such as its API, which are
+	// allowed whenever network_allowlist is set.
+	NetworkAllowlist(host *Host) []string
 }
 
 // authToken returns the token that cli's "auth token" command prints,
@@ -302,6 +308,49 @@ func urlBridge(host *Host, run *docker.Run, enabled bool) {
 	run.Env(urlbridge.SocketEnv + "=" + urlbridge.Socket)
 }
 
+// networkAllowlist returns the allowlist the container's network is
+// limited to, the user's entries and what agent needs, or nil when
+// network_allowlist isn't set.
+func networkAllowlist(host *Host, agent Agent) (*netbridge.Allowlist, error) {
+	if !host.Config.NetworkRestricted() {
+		return nil, nil //nolint:nilnil // Why: nil is no allowlist, not an error.
+	}
+
+	return netbridge.ParseAllowlist(slices.Concat(host.Config.NetworkAllowed(), agent.NetworkAllowlist(host)))
+}
+
+// proxyURL is the proxy in the container that programs connect
+// through when network_allowlist is set.
+const proxyURL = "http://" + netbridge.ProxyAddr
+
+// networkBridge runs the container without a network of its own, so
+// that it can only connect through the bridge to the host, which only
+// connects to what network_allowlist allows. The bridge itself is
+// started by Run, alongside the container.
+func networkBridge(host *Host, run *docker.Run) {
+	run.Arg("--network", "none")
+	run.Env(netbridge.SocketEnv + "=" + netbridge.Socket)
+
+	// Both cases, since programs disagree on which they read.
+	for _, name := range []string{"HTTP_PROXY", "HTTPS_PROXY"} {
+		run.Env(name + "=" + proxyURL)
+		run.Env(strings.ToLower(name) + "=" + proxyURL)
+	}
+
+	// socks5h, so the proxy resolves hostnames, there's no DNS here.
+	run.Env("ALL_PROXY=socks5h://" + netbridge.ProxyAddr)
+	run.Env("all_proxy=socks5h://" + netbridge.ProxyAddr)
+	run.Env("NO_PROXY=localhost,127.0.0.1,::1")
+	run.Env("no_proxy=localhost,127.0.0.1,::1")
+
+	// Node only uses the proxy variables when told to.
+	run.Env("NODE_USE_ENV_PROXY=1")
+
+	if host.Config.PodmanEnabled {
+		host.Warn("with network_allowlist, containers Podman runs can only connect through %s, with --network host", proxyURL)
+	}
+}
+
 // writePodmanSeccompProfile writes podmanSeccompProfile into the user's
 // cache directory, for docker to read, and returns its path. The file
 // is named after the profile's checksum, so versions of asbx don't
@@ -426,9 +475,12 @@ func configure(ctx context.Context, host *Host, run *docker.Run, agents []Agent)
 
 	sshAgent(host, run, runtime.GOOS)
 
-	if cfg.NetworkHost {
+	switch {
+	case cfg.NetworkRestricted():
+		networkBridge(host, run)
+	case cfg.NetworkHost:
 		run.Arg("--network", "host")
-	} else {
+	default:
 		run.Arg("--add-host", "host.docker.internal:host-gateway")
 	}
 
@@ -455,6 +507,11 @@ func Build(ctx context.Context, host *Host, agent Agent, known []Agent) (*docker
 	// Named so the op bridge can find it. The random suffix lets more
 	// than one run in the same directory.
 	run.SetName("asbx-" + id + "-" + strings.ToLower(rand.Text()[:8]))
+
+	// Checked before anything is started, so a bad entry fails first.
+	if _, err := networkAllowlist(host, agent); err != nil {
+		return nil, err
+	}
 
 	agents := append([]Agent{agent}, known...)
 	if err := configure(ctx, host, run, agents); err != nil {
@@ -533,11 +590,16 @@ func Run(ctx context.Context, host *Host, agent Agent, known []Agent, args []str
 		return err
 	}
 
+	network, err := networkAllowlist(host, agent)
+	if err != nil {
+		return err
+	}
+
 	// The banner is shown first, so the user knows what's starting while
 	// the image is pulled, and when 1Password asks to be unlocked, or to
 	// create a secret.
 	t := term.New()
-	announce(t, host, agent, run, allow, secrets)
+	announce(t, host, agent, run, allow, network, secrets)
 
 	// Before the secrets, so an image that can't be verified fails before
 	// 1Password is asked for anything.
@@ -556,7 +618,7 @@ func Run(ctx context.Context, host *Host, agent Agent, known []Agent, args []str
 	// Only for the container and this host to know, so it's made after
 	// the banner, which lists the secrets, and never written anywhere.
 	var tlsConfig *tls.Config
-	if !allow.Empty() || cb != nil || opener != nil {
+	if !allow.Empty() || cb != nil || opener != nil || network != nil {
 		session, err := stdiobridge.NewSession()
 		if err != nil {
 			return err
@@ -589,6 +651,12 @@ func Run(ctx context.Context, host *Host, agent Agent, known []Agent, args []str
 	if opener != nil {
 		wg.Go(func() {
 			urlbridge.Run(bridgeCtx, run.Name(), tlsConfig, opener)
+		})
+	}
+
+	if network != nil {
+		wg.Go(func() {
+			netbridge.Run(bridgeCtx, run.Name(), tlsConfig, network)
 		})
 	}
 

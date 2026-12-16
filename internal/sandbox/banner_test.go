@@ -24,6 +24,7 @@ import (
 	"testing"
 
 	"git.rgst.io/jaredallard/asbx/internal/docker"
+	"git.rgst.io/jaredallard/asbx/internal/netbridge"
 	"git.rgst.io/jaredallard/asbx/internal/opbridge"
 	"git.rgst.io/jaredallard/asbx/internal/term"
 	"github.com/google/go-cmp/cmp"
@@ -125,7 +126,7 @@ func TestNewBanner(t *testing.T) {
 
 	secrets := []Secret{{Env: "SKIPPED"}, {Env: "TOKEN", Ref: "op://a/b/c"}}
 
-	got := newBanner(host, &fakeAgent{}, run, allow, secrets)
+	got := newBanner(host, &fakeAgent{}, run, allow, nil, secrets)
 	assert.DeepEqual(t, got, &banner{
 		version: version(),
 		agent:   "fake",
@@ -144,11 +145,11 @@ func TestNewBannerClipboard(t *testing.T) {
 	host.Config.Clipboard = "copy_paste"
 
 	run := &docker.Run{}
-	got := newBanner(host, &fakeAgent{}, run, &opbridge.Allowlist{}, nil)
+	got := newBanner(host, &fakeAgent{}, run, &opbridge.Allowlist{}, nil, nil)
 	assert.DeepEqual(t, got.extras, []string(nil))
 
 	run.Env("ASBX_CLIP_SOCKET=/run/asbx/clip.sock")
-	got = newBanner(host, &fakeAgent{}, run, &opbridge.Allowlist{}, nil)
+	got = newBanner(host, &fakeAgent{}, run, &opbridge.Allowlist{}, nil, nil)
 	assert.DeepEqual(t, got.extras, []string{"clipboard (copy_paste)"})
 }
 
@@ -160,11 +161,11 @@ func TestNewBannerOpenURLs(t *testing.T) {
 	host.Config.OpenURLsEnabled = true
 
 	run := &docker.Run{}
-	got := newBanner(host, &fakeAgent{}, run, &opbridge.Allowlist{}, nil)
+	got := newBanner(host, &fakeAgent{}, run, &opbridge.Allowlist{}, nil, nil)
 	assert.DeepEqual(t, got.extras, []string(nil))
 
 	run.Env("ASBX_OPEN_SOCKET=/run/asbx/open.sock")
-	got = newBanner(host, &fakeAgent{}, run, &opbridge.Allowlist{}, nil)
+	got = newBanner(host, &fakeAgent{}, run, &opbridge.Allowlist{}, nil, nil)
 	assert.DeepEqual(t, got.extras, []string{"open urls"})
 }
 
@@ -279,4 +280,22 @@ func TestWarn(t *testing.T) {
 			assert.Equal(t, out.String(), tt.want)
 		})
 	}
+}
+
+// TestNewBannerNetworkAllowlist verifies that the banner shows how many
+// entries the network is limited to, when it is.
+func TestNewBannerNetworkAllowlist(t *testing.T) {
+	host := newTestHost(t)
+
+	network, err := netbridge.ParseAllowlist([]string{"github.com", "10.0.0.0/8"})
+	assert.NilError(t, err)
+
+	got := newBanner(host, &fakeAgent{}, &docker.Run{}, &opbridge.Allowlist{}, network, nil)
+	assert.Equal(t, got.network, "allowlist (2 entries)")
+
+	network, err = netbridge.ParseAllowlist([]string{"github.com"})
+	assert.NilError(t, err)
+
+	got = newBanner(host, &fakeAgent{}, &docker.Run{}, &opbridge.Allowlist{}, network, nil)
+	assert.Equal(t, got.network, "allowlist (1 entry)")
 }

@@ -326,3 +326,54 @@ func TestLoadOpenURLs(t *testing.T) {
 	assert.NilError(t, err)
 	assert.Equal(t, cfg.OpenURLsEnabled, false)
 }
+
+// TestLoadNetworkAllowlist verifies that the network is unrestricted
+// unless network_allowlist is set, that an empty list still restricts
+// it, that a later file replaces or unsets it, and that it can't be
+// combined with network_host.
+func TestLoadNetworkAllowlist(t *testing.T) {
+	tests := []struct {
+		name       string
+		files      []string
+		restricted bool
+		want       []string
+	}{
+		{name: "Unset", files: []string{""}},
+		{name: "Null", files: []string{"network_allowlist: null\n"}},
+		{name: "Empty", files: []string{"network_allowlist: []\n"}, restricted: true, want: []string{}},
+		{
+			name:       "List",
+			files:      []string{"network_allowlist: [github.com, '*.npmjs.org', 10.0.0.0/8]\n"},
+			restricted: true,
+			want:       []string{"github.com", "*.npmjs.org", "10.0.0.0/8"},
+		},
+		{
+			name:       "LaterFileReplaces",
+			files:      []string{"network_allowlist: [a.com, b.com]\n", "network_allowlist: [c.com]\n"},
+			restricted: true,
+			want:       []string{"c.com"},
+		},
+		{
+			name:       "LaterFileKeeps",
+			files:      []string{"network_allowlist: [a.com]\n", "network_host: false\n"},
+			restricted: true,
+			want:       []string{"a.com"},
+		},
+		{
+			name:  "LaterFileUnsets",
+			files: []string{"network_allowlist: [a.com]\n", "network_allowlist: ~\n"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg, err := Load(configFiles(tt.files...)...)
+			assert.NilError(t, err)
+			assert.Equal(t, cfg.NetworkRestricted(), tt.restricted)
+			assert.DeepEqual(t, cfg.NetworkAllowed(), tt.want)
+		})
+	}
+
+	_, err := Load(configFiles("network_host: true\n", "network_allowlist: []\n")...)
+	assert.ErrorContains(t, err, "network_host and network_allowlist can't both be set")
+}

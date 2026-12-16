@@ -26,9 +26,11 @@ import (
 	"fmt"
 	"hash/crc32"
 	"io/fs"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 
 	"git.rgst.io/jaredallard/asbx/internal/config"
@@ -169,7 +171,24 @@ func remoteControlSettings(path, dir string) (string, error) {
 		return "", err
 	}
 
-	return out, os.WriteFile(out, data, 0o600) //nolint:gosec // Why: asbx's own cache file.
+	// Written to a temporary file and renamed into place, so another run
+	// reading or mounting out never sees it partly written.
+	tmp, err := os.CreateTemp(dir, filepath.Base(out)+".*.tmp")
+	if err != nil {
+		return "", err
+	}
+	defer os.Remove(tmp.Name()) //nolint:errcheck // Why: gone once renamed.
+
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close() //nolint:errcheck,gosec // Why: it already failed.
+		return "", err
+	}
+
+	if err := tmp.Close(); err != nil {
+		return "", err
+	}
+
+	return out, os.Rename(tmp.Name(), out) //nolint:gosec // Why: asbx's own cache file.
 }
 
 // mountConfig mounts the host's Claude configuration for the
@@ -326,6 +345,77 @@ func (a *Agent) Secrets(host *sandbox.Host) []sandbox.Secret {
 			Create: cfg.OAuthTokenSecretRef == config.Default().Claude.OAuthTokenSecretRef,
 		},
 	}
+}
+
+// endpoints are what Claude Code connects to: the API, logging in and
+// Remote Control, and its feature flags and telemetry.
+var endpoints = []string{
+	"anthropic.com:443",
+	"*.anthropic.com:443",
+	"claude.ai:443",
+	"*.claude.ai:443",
+	"claude.com:443",
+	"*.claude.com:443",
+}
+
+// gatewayHosts returns the hosts, with their ports when they have one,
+// of the gatewayEnv URLs that the managed settings data sets, which
+// Claude Code connects to instead of the API.
+func gatewayHosts(data []byte) ([]string, error) {
+	// Other env vars may not be strings, such as API_TIMEOUT_MS, so only
+	// the gateway's are decoded as strings.
+	var settings struct {
+		Env map[string]json.RawMessage `json:"env"`
+	}
+	if err := json.Unmarshal(data, &settings); err != nil {
+		return nil, err
+	}
+
+	var hosts []string
+	for _, name := range gatewayEnv {
+		var value string
+		if raw, ok := settings.Env[name]; !ok || json.Unmarshal(raw, &value) != nil {
+			continue
+		}
+
+		u, err := url.Parse(value)
+		if err != nil || u.Host == "" {
+			continue
+		}
+
+		hosts = append(hosts, u.Host)
+	}
+
+	return hosts, nil
+}
+
+// NetworkAllowlist returns what Claude Code connects to, including the
+// gateway the managed settings route it through, when they're mirrored
+// and it isn't a Remote Control session, which doesn't use it.
+func (a *Agent) NetworkAllowlist(host *sandbox.Host) []string {
+	allow := slices.Clone(endpoints)
+	if !host.Config.Claude.MirrorManagedSettings || remoteControl(host.Args) {
+		return allow
+	}
+
+	path, err := managedSettingsPath(runtime.GOOS)
+	if err != nil {
+		return allow
+	}
+
+	// Configure has already warned when it doesn't exist.
+	data, err := os.ReadFile(path) //nolint:gosec // Why: the host's managed settings.
+	if err != nil {
+		return allow
+	}
+
+	hosts, err := gatewayHosts(data)
+	if err != nil {
+		host.Warn("couldn't read the gateway from %s, it isn't added to network_allowlist: %v", path, err)
+		return allow
+	}
+
+	return append(allow, hosts...)
 }
 
 // New returns a new instance of [Agent].

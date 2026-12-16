@@ -66,6 +66,22 @@ setup_common() {
 		export PATH="/opt/asbx/podman-disabled:$PATH"
 	fi
 
+	# With network_allowlist, the container has no network of its own,
+	# programs connect through this proxy (HTTP(S)_PROXY and ALL_PROXY)
+	# to the host, which only connects to what's allowed. It has to be
+	# listening before mise installs anything.
+	if [[ -n ${ASBX_NET_SOCKET:-} ]]; then
+		asbx-net proxy 2>"$XDG_RUNTIME_DIR/asbx-net.log" &
+
+		local i
+		for ((i = 0; i < 50; i++)); do
+			if (exec 3<>/dev/tcp/127.0.0.1/3128) 2>/dev/null; then
+				break
+			fi
+			sleep 0.1
+		done
+	fi
+
 	if [[ -e ".mise.toml" ]] || [[ -e "mise.toml" ]]; then
 		local install_args=()
 		if [[ -e "mise.lock" ]]; then

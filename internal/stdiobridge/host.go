@@ -86,11 +86,11 @@ func handshake(stream net.Conn, conn *tls.Conn) error {
 	return stream.SetDeadline(time.Time{})
 }
 
-// serveStream serves one client's rpc calls on stream, with the
-// services register adds, until it closes. The client has to prove it
-// holds the session's key, which tlsConfig is for. Reading more than
-// limit bytes ends it.
-func serveStream(stream net.Conn, tlsConfig *tls.Config, limit int64, register func(*rpc.Server) error) {
+// serveStream completes the TLS handshake of the client on stream,
+// which has to prove it holds the session's key, which tlsConfig is
+// for, and then hands the connection to handle. The connection is
+// closed once handle returns.
+func serveStream(stream net.Conn, tlsConfig *tls.Config, handle func(*tls.Conn)) {
 	conn := tls.Server(stream, tlsConfig)
 	defer conn.Close()
 
@@ -98,18 +98,27 @@ func serveStream(stream net.Conn, tlsConfig *tls.Config, limit int64, register f
 		return
 	}
 
-	srv := rpc.NewServer()
-	if err := register(srv); err != nil {
-		return
-	}
+	handle(conn)
+}
 
-	// Only what's read is limited, so that the container can't make the
-	// host buffer a request without limit.
-	srv.ServeConn(struct {
-		io.Reader
-		io.Writer
-		io.Closer
-	}{io.LimitReader(conn, limit), conn, conn})
+// rpcHandler returns the handler that serves one client's rpc calls,
+// with the services register adds, until it closes. Reading more than
+// limit bytes ends it.
+func rpcHandler(limit int64, register func(*rpc.Server) error) func(*tls.Conn) {
+	return func(conn *tls.Conn) {
+		srv := rpc.NewServer()
+		if err := register(srv); err != nil {
+			return
+		}
+
+		// Only what's read is limited, so that the container can't make
+		// the host buffer a request without limit.
+		srv.ServeConn(struct {
+			io.Reader
+			io.Writer
+			io.Closer
+		}{io.LimitReader(conn, limit), conn, conn})
+	}
 }
 
 // Serve serves the rpc calls of every client that the bridge on rwc
@@ -118,6 +127,15 @@ func serveStream(stream net.Conn, tlsConfig *tls.Config, limit int64, register f
 // adds the services to the [rpc.Server] of each client, which can't read
 // more than limit bytes.
 func Serve(ctx context.Context, rwc io.ReadWriteCloser, tlsConfig *tls.Config, limit int64, register func(*rpc.Server) error) error {
+	return ServeConn(ctx, rwc, tlsConfig, rpcHandler(limit, register))
+}
+
+// ServeConn hands every client that the bridge on rwc relays to handle,
+// each in its own goroutine, until rwc is closed or ctx is canceled.
+// Each client has to prove it holds the session's key, which tlsConfig
+// is for, before it's handed over. The connection is closed once handle
+// returns.
+func ServeConn(ctx context.Context, rwc io.ReadWriteCloser, tlsConfig *tls.Config, handle func(*tls.Conn)) error {
 	session, err := yamux.Server(rwc, config())
 	if err != nil {
 		return err
@@ -144,7 +162,7 @@ func Serve(ctx context.Context, rwc io.ReadWriteCloser, tlsConfig *tls.Config, l
 			return err
 		}
 
-		go serveStream(stream, tlsConfig, limit, register)
+		go serveStream(stream, tlsConfig, handle)
 	}
 }
 
@@ -154,13 +172,11 @@ func running(ctx context.Context, container string) bool {
 	return err == nil && strings.TrimSpace(string(out)) == "true"
 }
 
-// serveExec starts the bridge in container, as bridgeCmd, and serves it
-// until it exits. Its stdin and stdout are OS pipes, rather than handed
+// serveExec starts the bridge in container, as bridgeCmd, and hands its
+// clients to handle until it exits. Its stdin and stdout are OS pipes, rather than handed
 // to cmdexec as readers and writers, so that it exiting closes them
 // without waiting on the other end.
-func serveExec(
-	ctx context.Context, container string, bridgeCmd []string, tlsConfig *tls.Config, limit int64, register func(*rpc.Server) error,
-) error {
+func serveExec(ctx context.Context, container string, bridgeCmd []string, tlsConfig *tls.Config, handle func(*tls.Conn)) error {
 	requests, requestsW, err := os.Pipe()
 	if err != nil {
 		return err
@@ -184,10 +200,10 @@ func serveExec(
 
 	served := make(chan error, 1)
 	go func() {
-		err := Serve(ctx, struct {
+		err := ServeConn(ctx, struct {
 			io.ReadCloser
 			io.Writer
-		}{requests, responses}, tlsConfig, limit, register)
+		}{requests, responses}, tlsConfig, handle)
 		cancel()
 		served <- err
 	}()
@@ -204,12 +220,19 @@ func serveExec(
 // is canceled, as for [Serve]. It waits for container to start and
 // restarts the bridge if it exits.
 func Run(ctx context.Context, container string, bridgeCmd []string, tlsConfig *tls.Config, limit int64, register func(*rpc.Server) error) {
+	RunConn(ctx, container, bridgeCmd, tlsConfig, rpcHandler(limit, register))
+}
+
+// RunConn serves the bridge in container, started as bridgeCmd, until
+// ctx is canceled, as for [ServeConn]. It waits for container to start
+// and restarts the bridge if it exits.
+func RunConn(ctx context.Context, container string, bridgeCmd []string, tlsConfig *tls.Config, handle func(*tls.Conn)) {
 	for {
 		// Errors are retried rather than reported, since writing to the
 		// terminal at this point would write bad output. Failure here is
 		// reported to the client.
 		if running(ctx, container) {
-			_ = serveExec(ctx, container, bridgeCmd, tlsConfig, limit, register) //nolint:errcheck // Why: see above.
+			_ = serveExec(ctx, container, bridgeCmd, tlsConfig, handle) //nolint:errcheck // Why: see above.
 		}
 
 		select {

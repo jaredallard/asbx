@@ -1,0 +1,9 @@
+# ssh's configuration in the asbx container.
+#
+# With network_allowlist, the container has no network of its own, so
+# ssh connects through the host with asbx-net, which only connects to
+# what network_allowlist allows. ASBX_NET_SOCKET is only set then. It's
+# checked rather than the socket, which only exists once the host has
+# started the bridge; asbx-net waits for it.
+Match exec "test -n \"$ASBX_NET_SOCKET\""
+	ProxyCommand asbx-net connect %h %p

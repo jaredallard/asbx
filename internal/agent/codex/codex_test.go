@@ -24,9 +24,18 @@ import (
 	"testing"
 
 	"git.rgst.io/jaredallard/asbx/internal/docker"
+	"git.rgst.io/jaredallard/asbx/internal/netbridge"
 	"git.rgst.io/jaredallard/asbx/internal/sandbox"
 	"gotest.tools/v3/assert"
 )
+
+// TestNetworkAllowlist verifies that Codex's endpoints are valid
+// network_allowlist entries that allow its API.
+func TestNetworkAllowlist(t *testing.T) {
+	allow, err := netbridge.ParseAllowlist(New().NetworkAllowlist(&sandbox.Host{}))
+	assert.NilError(t, err)
+	assert.Assert(t, allow.AllowsDomain("api.openai.com", 443))
+}
 
 // mountedCodexEntries returns the names of the Codex home directory
 // entries args mounts.

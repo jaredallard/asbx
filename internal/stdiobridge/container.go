@@ -144,22 +144,35 @@ func Call(ctx context.Context, socket, method string, args, reply any) error {
 	return CallTLS(ctx, socket, tlsConfig, method, args, reply)
 }
 
+// DialTLS connects to the host through the bridge at socket, waiting
+// for the bridge to start, and completes the TLS handshake that proves
+// to the host this end holds the session's key, as tlsConfig describes
+// it.
+func DialTLS(ctx context.Context, socket string, tlsConfig *tls.Config) (*tls.Conn, error) {
+	raw, err := dial(ctx, socket)
+	if err != nil {
+		return nil, err
+	}
+
+	conn := tls.Client(raw, tlsConfig)
+	if err := conn.HandshakeContext(ctx); err != nil {
+		conn.Close() //nolint:errcheck,gosec // Why: the handshake already failed.
+		return nil, fmt.Errorf("the asbx bridge didn't answer: %w", err)
+	}
+
+	return conn, nil
+}
+
 // CallTLS calls the rpc method on the host through the bridge at
 // socket, with args, and sets reply to its answer. The call is inside
 // TLS, as tlsConfig describes it, so that the bridge can't read it. The
 // host's error is returned as is.
 func CallTLS(ctx context.Context, socket string, tlsConfig *tls.Config, method string, args, reply any) error {
-	raw, err := dial(ctx, socket)
+	conn, err := DialTLS(ctx, socket, tlsConfig)
 	if err != nil {
 		return err
 	}
-
-	conn := tls.Client(raw, tlsConfig)
 	defer conn.Close()
-
-	if err := conn.HandshakeContext(ctx); err != nil {
-		return fmt.Errorf("the asbx bridge didn't answer: %w", err)
-	}
 
 	client := rpc.NewClient(conn)
 	defer client.Close()

@@ -69,6 +69,12 @@ type Config struct {
 	// NetworkHost runs the container on the host's network.
 	NetworkHost bool `yaml:"network_host"`
 
+	// NetworkAllowlist, when set, limits the container's network to the
+	// domains, IPs and CIDRs it lists, and the endpoints the agent needs.
+	// nil leaves the network unrestricted, while an empty list allows
+	// only the agent's endpoints. See [Config.NetworkRestricted].
+	NetworkAllowlist *[]string `yaml:"network_allowlist"`
+
 	// PodmanEnabled lets the agent run containers with rootless Podman
 	// inside the container.
 	PodmanEnabled bool `yaml:"podman_enabled"`
@@ -229,5 +235,28 @@ func Load(files ...File) (*Config, error) {
 			cfg.Clipboard, ClipboardOff, ClipboardCopy, ClipboardCopyPaste)
 	}
 
+	// The host's network can't be limited, the container would reach
+	// everything the host does without going through asbx.
+	if cfg.NetworkHost && cfg.NetworkRestricted() {
+		return nil, errors.New("network_host and network_allowlist can't both be set, network_host bypasses the allowlist")
+	}
+
 	return &cfg, nil
+}
+
+// NetworkRestricted reports whether the container's network is limited
+// to [Config.NetworkAllowlist], which is whether it's set at all, even
+// to an empty list.
+func (c *Config) NetworkRestricted() bool {
+	return c.NetworkAllowlist != nil
+}
+
+// NetworkAllowed returns the entries of [Config.NetworkAllowlist], or
+// nil when it isn't set.
+func (c *Config) NetworkAllowed() []string {
+	if c.NetworkAllowlist == nil {
+		return nil
+	}
+
+	return *c.NetworkAllowlist
 }

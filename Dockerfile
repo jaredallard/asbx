@@ -239,6 +239,12 @@ COPY --chmod=0755 $TARGETPLATFORM/asbx-open /usr/local/bin/asbx-open
 RUN ln -s asbx-open /usr/local/bin/xdg-open
 ENV BROWSER=xdg-open
 
+# Connects the container to what network_allowlist allows, through the
+# host, when it's set; the container has no network of its own then.
+# ssh goes through it with a ProxyCommand, only when it's set.
+COPY --chmod=0755 $TARGETPLATFORM/asbx-net /usr/local/bin/asbx-net
+COPY rootfs/ssh_config /etc/ssh/ssh_config
+
 USER ubuntu
 WORKDIR /home/ubuntu
 

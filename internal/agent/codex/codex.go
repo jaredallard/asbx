@@ -112,6 +112,17 @@ func (a *Agent) Secrets(host *sandbox.Host) []sandbox.Secret {
 	}}
 }
 
+// NetworkAllowlist returns what Codex connects to: the OpenAI API and
+// logging in with ChatGPT.
+func (a *Agent) NetworkAllowlist(*sandbox.Host) []string {
+	return []string{
+		"api.openai.com:443",
+		"auth.openai.com:443",
+		"chatgpt.com:443",
+		"*.chatgpt.com:443",
+	}
+}
+
 // New returns a new instance of [Agent].
 func New() *Agent {
 	return &Agent{}
