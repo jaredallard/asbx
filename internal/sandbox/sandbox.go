@@ -30,6 +30,7 @@ import (
 	"fmt"
 	"hash/crc32"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -309,15 +310,38 @@ func urlBridge(host *Host, run *docker.Run, enabled bool) {
 }
 
 // networkAllowlist returns the allowlist the container's network is
-// limited to, the user's entries and what agent needs, or nil when
-// network_allowlist isn't set.
+// limited to, the user's entries and paths and what agent needs, or nil
+// when neither network_allowlist nor network_path_allowlist is set.
 func networkAllowlist(host *Host, agent Agent) (*netbridge.Allowlist, error) {
 	if !host.Config.NetworkRestricted() {
 		return nil, nil //nolint:nilnil // Why: nil is no allowlist, not an error.
 	}
 
-	return netbridge.ParseAllowlist(slices.Concat(host.Config.NetworkAllowed(), agent.NetworkAllowlist(host)))
+	allow, err := netbridge.ParseAllowlist(slices.Concat(host.Config.NetworkAllowed(), agent.NetworkAllowlist(host)))
+	if err != nil {
+		return nil, err
+	}
+
+	paths := host.Config.NetworkPaths()
+
+	// Sorted, so that the same bad entry is always reported first.
+	for _, name := range slices.Sorted(maps.Keys(paths)) {
+		rules := make([]netbridge.PathRule, 0, len(paths[name]))
+		for _, rule := range paths[name] {
+			rules = append(rules, netbridge.PathRule{Pattern: rule.Path, ReadOnly: rule.ReadOnly})
+		}
+
+		if err := allow.AddPaths(name, rules); err != nil {
+			return nil, err
+		}
+	}
+
+	return allow, nil
 }
+
+// caBundle is the container's bundle of the certificate authorities it
+// trusts, which the network_path_allowlist CA is added to.
+const caBundle = "/etc/ssl/certs/ca-certificates.crt"
 
 // proxyURL is the proxy in the container that programs connect
 // through when network_allowlist is set.
@@ -345,6 +369,15 @@ func networkBridge(host *Host, run *docker.Run) {
 
 	// Node only uses the proxy variables when told to.
 	run.Env("NODE_USE_ENV_PROXY=1")
+
+	// The entrypoint adds the network_path_allowlist CA to the system's
+	// bundle, which these point the programs that don't read it, or only
+	// read it when they start, at.
+	if len(host.Config.NetworkPaths()) > 0 {
+		for _, name := range []string{"SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS", "REQUESTS_CA_BUNDLE"} {
+			run.Env(name + "=" + caBundle)
+		}
+	}
 
 	if host.Config.PodmanEnabled {
 		host.Warn("with network_allowlist, containers Podman runs can only connect through %s, with --network host", proxyURL)
@@ -628,6 +661,19 @@ func Run(ctx context.Context, host *Host, agent Agent, known []Agent, args []str
 		tlsConfig = session.ServerConfig()
 	}
 
+	// Serves the hosts network_path_allowlist limits, so their requests
+	// can be read. Its key never leaves this process; the container only
+	// gets its certificate, to trust.
+	var ca *netbridge.CA
+	if network != nil && network.PathHosts() > 0 {
+		ca, err = netbridge.NewCA(network.InterceptDomains())
+		if err != nil {
+			return err
+		}
+
+		run.Env(netbridge.CAEnv + "=" + ca.Env())
+	}
+
 	starting(t, agent.Name())
 
 	cmd := append([]string{Entrypoint, agent.Name()}, args...)
@@ -656,7 +702,7 @@ func Run(ctx context.Context, host *Host, agent Agent, known []Agent, args []str
 
 	if network != nil {
 		wg.Go(func() {
-			netbridge.Run(bridgeCtx, run.Name(), tlsConfig, network)
+			netbridge.Run(bridgeCtx, run.Name(), tlsConfig, network, ca)
 		})
 	}
 

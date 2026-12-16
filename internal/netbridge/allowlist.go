@@ -21,8 +21,12 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"path"
+	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/bmatcuk/doublestar/v4"
 )
 
 // anyPort is the port of an entry that doesn't name one.
@@ -50,11 +54,36 @@ type prefixEntry struct {
 	port int
 }
 
-// Allowlist is the domains and IP ranges the container may connect to.
-// The zero value allows nothing.
+// PathRule is a path a host with path rules may be requested on.
+type PathRule struct {
+	// Pattern is the path, where * matches within a segment and **
+	// matches any number of segments.
+	Pattern string
+
+	// ReadOnly allows only requests that read, see [readOnlyAllows].
+	ReadOnly bool
+}
+
+// pathEntry is an HTTPS host the container may only request some paths
+// from.
+type pathEntry struct {
+	domainEntry
+
+	// rules are the paths allowed, with their patterns as
+	// [doublestar.Match] patterns where only * and ** are special.
+	rules []PathRule
+}
+
+// httpsPort is the port of a path entry that doesn't name one.
+const httpsPort = 443
+
+// Allowlist is the domains and IP ranges the container may connect to,
+// and the HTTPS hosts it may only request some paths from. The zero
+// value allows nothing.
 type Allowlist struct {
 	domains  []domainEntry
 	prefixes []prefixEntry
+	paths    []pathEntry
 }
 
 // ParseAllowlist parses entries, each one of:
@@ -124,6 +153,79 @@ func (a *Allowlist) add(entry string) error {
 	return nil
 }
 
+// AddPaths allows the container to request only rules' paths from
+// host, a domain or *.domain, as for [ParseAllowlist], on port 443
+// unless it ends in :port. The container is then only allowed those
+// paths on host, even when another entry allows all of it.
+func (a *Allowlist) AddPaths(host string, rules []PathRule) error {
+	entry, err := parsePathEntry(host, rules)
+	if err != nil {
+		return fmt.Errorf("invalid network_path_allowlist entry %q: %w", host, err)
+	}
+
+	a.paths = append(a.paths, entry)
+
+	return nil
+}
+
+// parsePathEntry parses host and rules, as for [Allowlist.AddPaths].
+func parsePathEntry(host string, rules []PathRule) (pathEntry, error) {
+	host, port, err := splitPort(strings.TrimSpace(host))
+	if err != nil {
+		return pathEntry{}, err
+	}
+
+	if port == anyPort {
+		port = httpsPort
+	}
+
+	domain := normalizeHost(host)
+	name, wildcard := strings.CutPrefix(domain, "*.")
+	if _, err := netip.ParseAddr(host); err == nil || !validDomain(name) {
+		return pathEntry{}, errors.New("must be a domain or *.domain")
+	}
+
+	if len(rules) == 0 {
+		return pathEntry{}, errors.New("has no paths")
+	}
+
+	entry := pathEntry{domainEntry: domainEntry{name: name, wildcard: wildcard, port: port}}
+	for _, rule := range rules {
+		if !strings.HasPrefix(rule.Pattern, "/") || path.Clean(rule.Pattern) != rule.Pattern {
+			return pathEntry{}, fmt.Errorf("path %q must start with / and have no empty, . or .. segments", rule.Pattern)
+		}
+
+		// Requests with ; in their paths are refused, see [canonicalPath].
+		if strings.Contains(rule.Pattern, ";") {
+			return pathEntry{}, fmt.Errorf("path %q can't contain ;", rule.Pattern)
+		}
+
+		pattern := globPattern(rule.Pattern)
+		if !doublestar.ValidatePattern(pattern) {
+			return pathEntry{}, fmt.Errorf("path %q isn't a valid pattern", rule.Pattern)
+		}
+
+		entry.rules = append(entry.rules, PathRule{Pattern: pattern, ReadOnly: rule.ReadOnly})
+	}
+
+	return entry, nil
+}
+
+// globPattern returns p as a [doublestar.Match] pattern where only *
+// and ** are special, so that ?, [ and { in paths match literally.
+func globPattern(p string) string {
+	var b strings.Builder
+	for _, r := range p {
+		if strings.ContainsRune(`?[{\`, r) {
+			b.WriteByte('\\')
+		}
+
+		b.WriteRune(r)
+	}
+
+	return b.String()
+}
+
 // splitPort splits entry into its host and its port, which is
 // [anyPort] when it doesn't have one. IPv6 addresses and CIDRs only
 // have a port when they're in brackets.
@@ -177,6 +279,33 @@ func normalizeHost(host string) string {
 	return strings.TrimSuffix(strings.ToLower(host), ".")
 }
 
+// canonicalHost returns host, as the container sent it, normalized and
+// without the brackets around an IPv6 address, so that every check of
+// it sees the same name. Brackets around anything else are refused:
+// they'd otherwise be a way of writing a host that one check doesn't
+// recognize and the next does.
+func canonicalHost(host string) (string, error) {
+	if inner, ok := strings.CutPrefix(host, "["); ok {
+		inner, ok = strings.CutSuffix(inner, "]")
+		if addr, err := netip.ParseAddr(inner); !ok || err != nil || !addr.Is6() {
+			return "", fmt.Errorf("asbx: %q isn't a hostname or IP", host)
+		}
+
+		host = inner
+	}
+
+	if strings.ContainsAny(host, "[]") {
+		return "", fmt.Errorf("asbx: %q isn't a hostname or IP", host)
+	}
+
+	host = normalizeHost(host)
+	if host == "" {
+		return "", errors.New("asbx: no host to connect to")
+	}
+
+	return host, nil
+}
+
 // validDomain reports whether name, which has been normalized, is a
 // domain: dot separated labels of letters, digits, hyphens and
 // underscores.
@@ -207,30 +336,76 @@ func portMatches(want, port int) bool {
 	return want == anyPort || want == port
 }
 
-// AllowsDomain reports whether a domain entry allows host on port.
-// IP entries don't match hostnames: a hostname has to be allowed by a
-// domain entry before it's resolved at all.
+// matches reports whether e allows host, which has been normalized, on
+// port.
+func (e domainEntry) matches(host string, port int) bool {
+	if !portMatches(e.port, port) {
+		return false
+	}
+
+	if e.wildcard {
+		return strings.HasSuffix(host, "."+e.name)
+	}
+
+	return host == e.name
+}
+
+// AllowsDomain reports whether a domain or path entry allows host on
+// port. IP entries don't match hostnames: a hostname has to be allowed
+// by a domain entry before it's resolved at all.
 func (a *Allowlist) AllowsDomain(host string, port int) bool {
 	host = normalizeHost(host)
 	for _, entry := range a.domains {
-		if !portMatches(entry.port, port) {
-			continue
-		}
-
-		if entry.wildcard {
-			if strings.HasSuffix(host, "."+entry.name) {
-				return true
-			}
-
-			continue
-		}
-
-		if host == entry.name {
+		if entry.matches(host, port) {
 			return true
 		}
 	}
 
-	return false
+	_, limited := a.pathRules(host, port)
+
+	return limited
+}
+
+// pathRules returns the paths that host on port may be requested on,
+// from every path entry that matches it, and whether any does. When one
+// does, only those paths are allowed, whatever else allows host.
+func (a *Allowlist) pathRules(host string, port int) ([]PathRule, bool) {
+	host = normalizeHost(host)
+
+	var rules []PathRule
+	limited := false
+	for _, entry := range a.paths {
+		if entry.matches(host, port) {
+			rules = append(rules, entry.rules...)
+			limited = true
+		}
+	}
+
+	return rules, limited
+}
+
+// InterceptDomains returns the domains that path entries match, as
+// X.509 name constraints: example.com for itself and its subdomains, and
+// .example.com for only its subdomains.
+func (a *Allowlist) InterceptDomains() []string {
+	domains := make([]string, 0, len(a.paths))
+	for _, entry := range a.paths {
+		domain := entry.name
+		if entry.wildcard {
+			domain = "." + domain
+		}
+
+		if !slices.Contains(domains, domain) {
+			domains = append(domains, domain)
+		}
+	}
+
+	return domains
+}
+
+// PathHosts returns the number of hosts limited to some paths.
+func (a *Allowlist) PathHosts() int {
+	return len(a.paths)
 }
 
 // AllowsAddr reports whether an IP or CIDR entry allows addr on port.

@@ -298,4 +298,12 @@ func TestNewBannerNetworkAllowlist(t *testing.T) {
 
 	got = newBanner(host, &fakeAgent{}, &docker.Run{}, &opbridge.Allowlist{}, network, nil)
 	assert.Equal(t, got.network, "allowlist (1 entry)")
+
+	assert.NilError(t, network.AddPaths("git.example.com", []netbridge.PathRule{{Pattern: "/a/**"}}))
+	got = newBanner(host, &fakeAgent{}, &docker.Run{}, &opbridge.Allowlist{}, network, nil)
+	assert.Equal(t, got.network, "allowlist (1 entry, 1 path-limited host)")
+
+	assert.NilError(t, network.AddPaths("api.example.com", []netbridge.PathRule{{Pattern: "/a/**"}}))
+	got = newBanner(host, &fakeAgent{}, &docker.Run{}, &opbridge.Allowlist{}, network, nil)
+	assert.Equal(t, got.network, "allowlist (1 entry, 2 path-limited hosts)")
 }

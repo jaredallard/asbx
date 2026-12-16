@@ -20,12 +20,12 @@ package netbridge
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"fmt"
 	"net"
 	"net/netip"
 	"slices"
 	"strconv"
-	"strings"
 	"time"
 
 	"git.rgst.io/jaredallard/asbx/internal/stdiobridge"
@@ -57,13 +57,22 @@ type dialer struct {
 
 	// hostAddrs returns the IPs of the host's own network interfaces.
 	hostAddrs func() ([]netip.Addr, error)
+
+	// ca serves the hosts that allow limits to some paths, so that their
+	// requests can be read. It's nil when there are none.
+	ca *CA
+
+	// rootCAs are what the real certificates of the hosts that allow
+	// limits to some paths are verified against, nil for the system's.
+	rootCAs *x509.CertPool
 }
 
 // newDialer returns the [dialer] that uses the host's resolver and
-// network.
-func newDialer(allow *Allowlist) *dialer {
+// network, and ca for the hosts that allow limits to some paths.
+func newDialer(allow *Allowlist, ca *CA) *dialer {
 	return &dialer{
 		allow: allow,
+		ca:    ca,
 		resolve: func(ctx context.Context, host string) ([]netip.Addr, error) {
 			return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
 		},
@@ -135,9 +144,9 @@ func (d *dialer) target(ctx context.Context, host string, port int) (netip.AddrP
 		return netip.AddrPort{}, fmt.Errorf("asbx: invalid port %d", port)
 	}
 
-	host = normalizeHost(strings.TrimSuffix(strings.TrimPrefix(host, "["), "]"))
-	if host == "" {
-		return netip.AddrPort{}, fmt.Errorf("asbx: no host to connect to")
+	host, err := canonicalHost(host)
+	if err != nil {
+		return netip.AddrPort{}, err
 	}
 
 	if addr, err := netip.ParseAddr(host); err == nil {
@@ -208,25 +217,26 @@ func (d *dialer) handle(ctx context.Context, conn *tls.Conn) {
 		return
 	}
 
+	// Every check below sees the same host, however the container wrote
+	// it, so that none of them can be told apart from the others.
+	host, err := canonicalHost(req.Host)
+	if err != nil {
+		_ = respond(conn, err) //nolint:errcheck // Why: it's refused either way.
+		return
+	}
+	req.Host = host
+
+	// Only some paths are allowed, so the requests have to be read.
+	if rules, limited := d.allow.pathRules(req.Host, req.Port); limited {
+		d.handleLimited(ctx, conn, req, rules)
+		return
+	}
+
 	// The container can't be trusted to have checked, so it's checked
 	// here, where the container can't change the answer.
 	remote, err := d.connect(ctx, req)
 
-	if err := conn.SetWriteDeadline(time.Now().Add(requestTimeout)); err != nil {
-		if remote != nil {
-			remote.Close() //nolint:errcheck,gosec // Why: the container already went away.
-		}
-
-		return
-	}
-
-	var resp response
-	if err != nil {
-		resp.Err = err.Error()
-		_, resp.Refused = err.(*RefusedError) //nolint:errorlint // Why: only ever returned unwrapped.
-	}
-
-	if err := writeLine(conn, resp); err != nil || remote == nil {
+	if err := respond(conn, err); err != nil || remote == nil {
 		if remote != nil {
 			remote.Close() //nolint:errcheck,gosec // Why: the container already went away.
 		}
@@ -235,20 +245,72 @@ func (d *dialer) handle(ctx context.Context, conn *tls.Conn) {
 	}
 	defer remote.Close()
 
-	if err := conn.SetDeadline(time.Time{}); err != nil {
+	splice(conn, remote)
+}
+
+// handleLimited serves a stream to a host that allow limits to rules,
+// once it's answered req, by reading its requests and only sending on
+// those rules allow.
+func (d *dialer) handleLimited(ctx context.Context, conn net.Conn, req request, rules []PathRule) {
+	tctx, cancel := context.WithTimeout(ctx, dialTimeout)
+	addr, err := d.target(tctx, req.Host, req.Port)
+	cancel()
+
+	if err == nil && d.ca == nil {
+		err = fmt.Errorf("asbx: %s is limited by network_path_allowlist, but there's no CA to serve it with", req.Host)
+	}
+
+	if err := respond(conn, err); err != nil {
 		return
 	}
 
-	splice(conn, remote)
+	// handle made req.Host canonical, and target checked it's a hostname.
+	d.intercept(ctx, conn, req.Host, req.Port, addr, rules)
+}
+
+// respond answers the container's request on conn with err, nil when
+// it's connected, and returns an error when it couldn't, or err isn't
+// nil, so there's nothing left to do with conn.
+func respond(conn net.Conn, err error) error {
+	if err := conn.SetWriteDeadline(time.Now().Add(requestTimeout)); err != nil {
+		return err
+	}
+
+	var resp response
+	if err != nil {
+		resp.Err = err.Error()
+		_, resp.Refused = err.(*RefusedError) //nolint:errorlint // Why: only ever returned unwrapped.
+	}
+
+	if werr := writeLine(conn, resp); werr != nil {
+		return werr
+	}
+
+	if err != nil {
+		return err
+	}
+
+	return conn.SetDeadline(time.Time{})
 }
 
 // connect connects to req's destination, if it's allowed, within
 // [dialTimeout], resolving it included.
 func (d *dialer) connect(ctx context.Context, req request) (net.Conn, error) {
+	// What connect connects to is spliced, unread, so it must never be a
+	// host network_path_allowlist limits, whatever handle decided.
+	host, err := canonicalHost(req.Host)
+	if err != nil {
+		return nil, err
+	}
+
+	if _, limited := d.allow.pathRules(host, req.Port); limited {
+		return nil, refused(host, req.Port, "is limited by network_path_allowlist, so it can only be connected to through it")
+	}
+
 	ctx, cancel := context.WithTimeout(ctx, dialTimeout)
 	defer cancel()
 
-	addr, err := d.target(ctx, req.Host, req.Port)
+	addr, err := d.target(ctx, host, req.Port)
 	if err != nil {
 		return nil, err
 	}
@@ -263,9 +325,10 @@ func (d *dialer) connect(ctx context.Context, req request) (net.Conn, error) {
 
 // Run serves the bridge in container until ctx is canceled, connecting
 // it to the destinations that allow allows. The container's streams are
-// inside TLS, as tlsConfig describes it.
-func Run(ctx context.Context, container string, tlsConfig *tls.Config, allow *Allowlist) {
-	d := newDialer(allow)
+// inside TLS, as tlsConfig describes it. ca serves the hosts allow
+// limits to some paths, and is only needed when there are any.
+func Run(ctx context.Context, container string, tlsConfig *tls.Config, allow *Allowlist, ca *CA) {
+	d := newDialer(allow, ca)
 	stdiobridge.RunConn(ctx, container, []string{"asbx-net", "bridge"}, tlsConfig, func(conn *tls.Conn) {
 		d.handle(ctx, conn)
 	})

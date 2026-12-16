@@ -142,8 +142,10 @@ EOF
 RUN <<EOF
 	set -euo pipefail
 
+	# ca-certificates' update-ca-certificates adds the CA asbx serves
+	# network_path_allowlist hosts with.
 	apt-get install -y sudo jq curl wget net-tools dnsutils git build-essential \
-		zip unzip 7zip
+		zip unzip 7zip ca-certificates
 
 	# git recommends Ubuntu's OpenSSH, ours (below) replaces it.
 	apt-get purge -y openssh-client

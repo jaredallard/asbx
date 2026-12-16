@@ -86,6 +86,31 @@ network_host: false
 #   - registry.npmjs.org
 #   - 10.0.0.0/8
 
+# network_path_allowlist when set limits HTTPS hosts to the paths listed
+# for them, such as one repository on GitHub or Forgejo. Keys are a
+# domain or `*.domain`, on port 443 unless they end in `:port`. Each
+# path is a pattern where `*` matches within a segment and `**` any
+# number of them; nothing else is implied, so list git's `.git` URLs
+# too. A path can be a map with `read_only: true`, which allows only
+# GET, HEAD and git fetches, not pushes.
+#
+# A host listed here is only reachable on these paths, even when
+# network_allowlist allows it. asbx reads the requests by decrypting
+# the HTTPS to these hosts on your host, with a certificate authority
+# that only exists for this run and that the container trusts. SSH
+# can't be limited by path, so don't also allow `github.com:22`. Like
+# network_allowlist, setting it limits the container's network. See
+# "Path allowlist" in the README. For example:
+#
+# network_path_allowlist:
+#   github.com:
+#     - /jaredallard/asbx/**
+#     - /jaredallard/asbx.git/**
+#     - path: /jaredallard/other.git/**
+#       read_only: true
+#   api.github.com:
+#     - /repos/jaredallard/asbx/**
+
 # podman_enabled when set to true lets the agent run containers with
 # rootless Podman inside the container, through `podman` or `docker`.
 # See "Podman" in the README for what this allows.

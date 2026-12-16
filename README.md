@@ -151,6 +151,7 @@ options are nested under `claude:` and `codex:` maps, as in the example.
 | `open_urls_enabled`               | bool   | Lets `xdg-open` in the container open http(s) URLs in your host's browser. See [Opening URLs](#opening-urls). On by default.                                           |
 | `network_host`                    | bool   | Runs the container on the host's network, so it can reach every service listening on localhost. Otherwise host services are only reachable via `host.docker.internal`. |
 | `network_allowlist`               | list   | Limits the container's network to these domains, IPs and CIDRs, plus the agent's own endpoints. Unset is unrestricted. See [Network allowlist](#network-allowlist).    |
+| `network_path_allowlist`          | map    | Limits HTTPS hosts to the paths listed for them, e.g. one repository on github.com. Limits the network like `network_allowlist`. See [Path allowlist](#path-allowlist). |
 | `podman_enabled`                  | bool   | Lets the agent run containers with rootless Podman inside the container. See [Podman](#podman).                                                                        |
 | `extra_mounts`                    | list   | Absolute paths to mount read-only at the same path inside the container.                                                                                               |
 | `claude.oauth_token_secret_ref`   | string | 1Password `op://` ref to read `CLAUDE_CODE_OAUTH_TOKEN` from. When it's the default and the item doesn't exist, asbx offers to create it. `''` passes none.            |
@@ -268,6 +269,54 @@ itself (e.g., `host.docker.internal:5432`). It can't be combined with
 
 With `podman_enabled`, containers Podman runs can only connect through
 the proxy, with `--network host`.
+
+#### Path allowlist
+
+`network_path_allowlist` limits HTTPS hosts to some paths, such as
+one repository on GitHub or Forgejo, rather than all of them:
+
+```yaml
+network_path_allowlist:
+  github.com: # a domain or *.domain, port 443 unless it ends in :port
+    - /jaredallard/asbx/**
+    - /jaredallard/asbx.git/**
+    - path: /jaredallard/other.git/** # clone and fetch, but not push
+      read_only: true
+  api.github.com:
+    - /repos/jaredallard/asbx/**
+```
+
+Each path is a pattern where `*` matches within a segment and `**`
+any number of them, `/jaredallard/asbx/**` included. Nothing else is
+implied, so git's `.git` URLs have to be listed too. With `read_only`,
+only `GET`, `HEAD` and git fetches are allowed, so pushing, and Git
+LFS uploads, are refused. Requests whose paths can be written more
+than one way, such as with `..`, `//` or an escaped `/`, are refused.
+
+A host listed here is only reachable on those paths, even when
+`network_allowlist` also allows it, and on other ports only if
+`network_allowlist` allows them. Setting it limits the container's
+network as `network_allowlist` does, so the two can be used together
+or alone. A later config file replaces a host's paths, and removes it
+with `github.com: ~`.
+
+To read the paths, asbx decrypts the HTTPS to these hosts, on your
+host. Each run makes a certificate authority that only exists in
+asbx's memory, can only sign certificates for the hosts listed here,
+and that the container trusts (`SSL_CERT_FILE`,
+`NODE_EXTRA_CA_CERTS` and `REQUESTS_CA_BUNDLE` point at the bundle it
+is added to). asbx then makes the request to the real host itself,
+verifying its certificate. Hosts that aren't listed here aren't
+decrypted.
+
+Caveats:
+
+- SSH can't be limited by path: allowing `github.com:22` allows every
+  repository over SSH. Use HTTPS remotes.
+- `gh` mostly uses `api.github.com/graphql`, which is one path for
+  everything, so limiting `api.github.com` breaks most of `gh`.
+- Tools that pin certificates, or only trust their own bundle, can't
+  connect to these hosts.
 
 ### Podman
 
@@ -434,6 +483,9 @@ What it doesn't protect against:
   data to everything it allows, including the agent's own endpoints,
   and wildcard domains such as `*.githubusercontent.com` allow anything
   hosted under them. Keep it as minimal as possible.
+  `network_path_allowlist` only limits paths over HTTPS; what a path
+  allows, such as an issue tracker or a repository's contents, can
+  still carry data out.
 - **`claude.mirror_projects`**: when enabled, sessions and memory
   written in the container are read by Claude on the host, so they can
   carry prompt injection.

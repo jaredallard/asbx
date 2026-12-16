@@ -27,6 +27,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"strings"
 
 	"go.yaml.in/yaml/v4"
 )
@@ -74,6 +75,14 @@ type Config struct {
 	// nil leaves the network unrestricted, while an empty list allows
 	// only the agent's endpoints. See [Config.NetworkRestricted].
 	NetworkAllowlist *[]string `yaml:"network_allowlist"`
+
+	// NetworkPathAllowlist maps HTTPS hosts, each a domain or *.domain
+	// with an optional :port, to the only paths the container may request
+	// from them. A host listed here is only reachable on these paths, even
+	// when network_allowlist also allows it. Setting it limits the
+	// network, as network_allowlist does. A host with no paths is
+	// skipped, so a later file can remove one.
+	NetworkPathAllowlist map[string][]PathRule `yaml:"network_path_allowlist"`
 
 	// PodmanEnabled lets the agent run containers with rootless Podman
 	// inside the container.
@@ -146,6 +155,40 @@ const (
 	ClipboardCopyPaste = "copy_paste"
 )
 
+// PathRule is a path that [Config.NetworkPathAllowlist] allows on a
+// host. It's written as the path alone, or as a map with path and
+// read_only.
+type PathRule struct {
+	// Path is the path, where * matches within a segment and ** matches
+	// any number of segments.
+	Path string `yaml:"path"`
+
+	// ReadOnly allows only requests that read, such as GET, HEAD and git
+	// fetching, and not pushing.
+	ReadOnly bool `yaml:"read_only"`
+}
+
+// UnmarshalYAML implements yaml.Unmarshaler, so a rule can be its path
+// alone.
+func (r *PathRule) UnmarshalYAML(node *yaml.Node) error {
+	if node.Kind == yaml.ScalarNode {
+		*r = PathRule{}
+		return node.Load(&r.Path)
+	}
+
+	// A different type, so that loading it doesn't call this again.
+	type plain PathRule
+
+	var p plain
+	if err := node.Load(&p, yaml.WithKnownFields()); err != nil {
+		return err
+	}
+
+	*r = PathRule(p)
+
+	return nil
+}
+
 // Codex is the configuration specific to Codex.
 type Codex struct {
 	// APIKeySecretRef is the 1Password ref to read OPENAI_API_KEY from,
@@ -217,9 +260,9 @@ func decode(file File, cfg *Config) error {
 // skipped.
 //
 // Each option a later file sets replaces the earlier value, including
-// lists, except for extra_secret_env_vars, which is merged by name. A
-// later file turns an option off by setting it to false, an empty
-// string or, for lists and extra_secret_env_vars, null.
+// lists, except for extra_secret_env_vars and network_path_allowlist,
+// which are merged by name and host. A later file turns an option off
+// by setting it to false, an empty string or, for lists and maps, null.
 func Load(files ...File) (*Config, error) {
 	cfg := Default()
 	for _, file := range files {
@@ -235,20 +278,42 @@ func Load(files ...File) (*Config, error) {
 			cfg.Clipboard, ClipboardOff, ClipboardCopy, ClipboardCopyPaste)
 	}
 
+	for host, rules := range cfg.NetworkPathAllowlist {
+		for _, rule := range rules {
+			if !strings.HasPrefix(rule.Path, "/") {
+				return nil, fmt.Errorf("invalid network_path_allowlist path %q for %s, must start with /", rule.Path, host)
+			}
+		}
+	}
+
 	// The host's network can't be limited, the container would reach
 	// everything the host does without going through asbx.
 	if cfg.NetworkHost && cfg.NetworkRestricted() {
-		return nil, errors.New("network_host and network_allowlist can't both be set, network_host bypasses the allowlist")
+		return nil, errors.New(
+			"network_host can't be set with network_allowlist or network_path_allowlist, network_host bypasses them")
 	}
 
 	return &cfg, nil
 }
 
 // NetworkRestricted reports whether the container's network is limited
-// to [Config.NetworkAllowlist], which is whether it's set at all, even
-// to an empty list.
+// to [Config.NetworkAllowlist] and [Config.NetworkPathAllowlist], which
+// is whether either is set at all, even to an empty list or map.
 func (c *Config) NetworkRestricted() bool {
-	return c.NetworkAllowlist != nil
+	return c.NetworkAllowlist != nil || c.NetworkPathAllowlist != nil
+}
+
+// NetworkPaths returns the hosts of [Config.NetworkPathAllowlist] that
+// have paths, and their paths.
+func (c *Config) NetworkPaths() map[string][]PathRule {
+	paths := make(map[string][]PathRule, len(c.NetworkPathAllowlist))
+	for host, rules := range c.NetworkPathAllowlist {
+		if len(rules) > 0 {
+			paths[host] = rules
+		}
+	}
+
+	return paths
 }
 
 // NetworkAllowed returns the entries of [Config.NetworkAllowlist], or

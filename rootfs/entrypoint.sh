@@ -71,6 +71,15 @@ setup_common() {
 	# to the host, which only connects to what's allowed. It has to be
 	# listening before mise installs anything.
 	if [[ -n ${ASBX_NET_SOCKET:-} ]]; then
+		# The hosts network_path_allowlist limits are served with this CA,
+		# by the host, so that it can read their requests. Its key never
+		# leaves the host.
+		if [[ -n ${ASBX_NET_CA:-} ]]; then
+			base64 -d <<<"$ASBX_NET_CA" |
+				sudo tee /usr/local/share/ca-certificates/asbx-net.crt >/dev/null
+			sudo update-ca-certificates >/dev/null 2>&1
+		fi
+
 		asbx-net proxy 2>"$XDG_RUNTIME_DIR/asbx-net.log" &
 
 		local i

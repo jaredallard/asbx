@@ -73,15 +73,20 @@ func networkMode(hostNetwork bool, goos string) string {
 }
 
 // allowlistMode returns the network mode when the network is limited to
-// an allowlist of n entries. Connections are made by the host, so
-// there's no VM to note.
-func allowlistMode(n int) string {
+// an allowlist of n entries, and pathHosts hosts limited to some paths.
+// Connections are made by the host, so there's no VM to note.
+func allowlistMode(n, pathHosts int) string {
 	noun := "entries"
 	if n == 1 {
 		noun = "entry"
 	}
 
-	return "allowlist (" + strconv.Itoa(n) + " " + noun + ")"
+	mode := "allowlist (" + strconv.Itoa(n) + " " + noun
+	if pathHosts > 0 {
+		mode += ", " + count(pathHosts, "path-limited host")
+	}
+
+	return mode + ")"
 }
 
 // count returns n followed by noun, made plural when n isn't 1.
@@ -206,7 +211,7 @@ func newBanner(
 
 	mode := networkMode(cfg.NetworkHost, runtime.GOOS)
 	if network != nil {
-		mode = allowlistMode(network.Len())
+		mode = allowlistMode(network.Len(), network.PathHosts())
 	}
 
 	return &banner{

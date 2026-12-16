@@ -375,5 +375,94 @@ func TestLoadNetworkAllowlist(t *testing.T) {
 	}
 
 	_, err := Load(configFiles("network_host: true\n", "network_allowlist: []\n")...)
-	assert.ErrorContains(t, err, "network_host and network_allowlist can't both be set")
+	assert.ErrorContains(t, err, "network_host can't be set with network_allowlist")
+}
+
+// TestLoadNetworkPathAllowlist verifies that rules are a path or a map
+// with path and read_only, that hosts merge across files and can be
+// removed, that it limits the network by itself, and that bad rules are
+// errors.
+func TestLoadNetworkPathAllowlist(t *testing.T) {
+	tests := []struct {
+		name       string
+		files      []string
+		restricted bool
+		want       map[string][]PathRule
+		err        string
+	}{
+		{name: "Unset", files: []string{""}, want: map[string][]PathRule{}},
+		{name: "Empty", files: []string{"network_path_allowlist: {}\n"}, restricted: true, want: map[string][]PathRule{}},
+		{
+			name: "Rules",
+			files: []string{`network_path_allowlist:
+  github.com:
+    - /a/b/**
+    - {path: /a/b.git/**, read_only: true}
+`},
+			restricted: true,
+			want: map[string][]PathRule{"github.com": {
+				{Path: "/a/b/**"},
+				{Path: "/a/b.git/**", ReadOnly: true},
+			}},
+		},
+		{
+			name: "MergedByHost",
+			files: []string{
+				"network_path_allowlist: {a.com: [/a], b.com: [/b]}\n",
+				"network_path_allowlist: {b.com: [/c], c.com: [/d]}\n",
+			},
+			restricted: true,
+			want: map[string][]PathRule{
+				"a.com": {{Path: "/a"}},
+				"b.com": {{Path: "/c"}},
+				"c.com": {{Path: "/d"}},
+			},
+		},
+		{
+			name: "HostRemoved",
+			files: []string{
+				"network_path_allowlist: {a.com: [/a], b.com: [/b]}\n",
+				"network_path_allowlist: {a.com: ~, b.com: []}\n",
+			},
+			restricted: true,
+			want:       map[string][]PathRule{},
+		},
+		{
+			name: "Unsets",
+			files: []string{
+				"network_path_allowlist: {a.com: [/a]}\n",
+				"network_path_allowlist: ~\n",
+			},
+			want: map[string][]PathRule{},
+		},
+		{
+			name:  "UnknownField",
+			files: []string{"network_path_allowlist: {a.com: [{path: /a, readonly: true}]}\n"},
+			err:   "readonly",
+		},
+		{
+			name:  "Relative",
+			files: []string{"network_path_allowlist: {a.com: [a/b]}\n"},
+			err:   `invalid network_path_allowlist path "a/b" for a.com`,
+		},
+		{
+			name:  "NetworkHost",
+			files: []string{"network_host: true\nnetwork_path_allowlist: {a.com: [/a]}\n"},
+			err:   "network_host can't be set",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg, err := Load(configFiles(tt.files...)...)
+			if tt.err != "" {
+				assert.ErrorContains(t, err, tt.err)
+				return
+			}
+
+			assert.NilError(t, err)
+			assert.Equal(t, cfg.NetworkRestricted(), tt.restricted)
+			assert.DeepEqual(t, cfg.NetworkPaths(), tt.want)
+		})
+	}
 }

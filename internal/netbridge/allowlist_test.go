@@ -138,3 +138,121 @@ func TestZeroAllowlist(t *testing.T) {
 	assert.Check(t, !allow.AllowsDomain("example.com", 443))
 	assert.Check(t, !allow.AllowsAddr(netip.MustParseAddr("127.0.0.1"), 80))
 }
+
+// TestCanonicalHost verifies that hosts are normalized, that brackets
+// are only removed from around IPv6 addresses, and that brackets around
+// anything else are refused, so that no check can be shown a different
+// host than another.
+func TestCanonicalHost(t *testing.T) {
+	tests := []struct {
+		host string
+		want string
+		err  bool
+	}{
+		{host: "Example.COM.", want: "example.com"},
+		{host: "10.0.0.1", want: "10.0.0.1"},
+		{host: "::1", want: "::1"},
+		{host: "[::1]", want: "::1"},
+		{host: "[::ffff:10.0.0.1]", want: "::ffff:10.0.0.1"},
+		{host: "", err: true},
+		{host: "[]", err: true},
+		{host: "[example.com]", err: true},
+		{host: "[example.com", err: true},
+		{host: "example.com]", err: true},
+		{host: "[EXAMPLE.com.]", err: true},
+		{host: "[10.0.0.1]", err: true},
+		{host: "[::1", err: true},
+		{host: "ex[ample.com", err: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.host, func(t *testing.T) {
+			got, err := canonicalHost(tt.host)
+			if tt.err {
+				assert.Assert(t, err != nil, "got %q", got)
+				return
+			}
+
+			assert.NilError(t, err)
+			assert.Equal(t, got, tt.want)
+		})
+	}
+}
+
+// TestAddPathsInvalid verifies that path entries that aren't a domain or
+// wildcard domain, or have a path that isn't clean or absolute, are
+// errors that name the host.
+func TestAddPathsInvalid(t *testing.T) {
+	tests := []struct {
+		host  string
+		paths []string
+		err   string
+	}{
+		{host: "10.0.0.1", paths: []string{"/a"}, err: "must be a domain"},
+		{host: "10.0.0.0/8", paths: []string{"/a"}, err: "must be a domain"},
+		{host: "[::1]:443", paths: []string{"/a"}, err: "must be a domain"},
+		{host: "*", paths: []string{"/a"}, err: "must be a domain"},
+		{host: "exa mple.com", paths: []string{"/a"}, err: "must be a domain"},
+		{host: "example.com:0", paths: []string{"/a"}, err: "invalid port"},
+		{host: "example.com", err: "has no paths"},
+		{host: "example.com", paths: []string{"a/b"}, err: "must start with /"},
+		{host: "example.com", paths: []string{"/a/../b"}, err: "must start with /"},
+		{host: "example.com", paths: []string{"/a//b"}, err: "must start with /"},
+		{host: "example.com", paths: []string{"/a/"}, err: "must start with /"},
+		{host: "example.com", paths: []string{"/a;b"}, err: "can't contain ;"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.host, func(t *testing.T) {
+			var rules []PathRule
+			for _, p := range tt.paths {
+				rules = append(rules, PathRule{Pattern: p})
+			}
+
+			err := (&Allowlist{}).AddPaths(tt.host, rules)
+			assert.ErrorContains(t, err, `invalid network_path_allowlist entry "`+tt.host+`"`)
+			assert.ErrorContains(t, err, tt.err)
+		})
+	}
+}
+
+// TestPathRules verifies which hosts and ports path entries limit, that
+// they win over an entry allowing all of a host, and that the hosts they
+// limit are allowed to be resolved.
+func TestPathRules(t *testing.T) {
+	allow, err := ParseAllowlist([]string{"github.com", "other.test"})
+	assert.NilError(t, err)
+
+	assert.NilError(t, allow.AddPaths("github.com", []PathRule{{Pattern: "/a/**"}}))
+	assert.NilError(t, allow.AddPaths("GitHub.com", []PathRule{{Pattern: "/b/[x]?", ReadOnly: true}}))
+	assert.NilError(t, allow.AddPaths("*.forge.test:8443", []PathRule{{Pattern: "/c/*"}}))
+
+	rules, limited := allow.pathRules("github.com", 443)
+	assert.Assert(t, limited)
+	assert.DeepEqual(t, rules, []PathRule{
+		{Pattern: "/a/**"},
+		// Only * and ** are special.
+		{Pattern: `/b/\[x]\?`, ReadOnly: true},
+	})
+
+	// Port 22 is still allowed by the github.com entry, in full.
+	_, limited = allow.pathRules("github.com", 22)
+	assert.Assert(t, !limited)
+	assert.Assert(t, allow.AllowsDomain("github.com", 22))
+
+	_, limited = allow.pathRules("git.forge.test.", 8443)
+	assert.Assert(t, limited)
+	assert.Assert(t, allow.AllowsDomain("git.forge.test", 8443))
+
+	_, limited = allow.pathRules("forge.test", 8443)
+	assert.Assert(t, !limited)
+	assert.Assert(t, !allow.AllowsDomain("forge.test", 8443))
+	assert.Assert(t, !allow.AllowsDomain("git.forge.test", 443))
+
+	_, limited = allow.pathRules("other.test", 443)
+	assert.Assert(t, !limited)
+
+	assert.DeepEqual(t, allow.InterceptDomains(), []string{"github.com", ".forge.test"})
+	assert.Equal(t, allow.PathHosts(), 3)
+	assert.Equal(t, allow.Len(), 2)
+}

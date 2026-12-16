@@ -185,7 +185,7 @@ func TestHandleSlowDial(t *testing.T) {
 	addr := echoServer(t)
 
 	d := testDialer(t, []string{"127.0.0.1"}, nil)
-	dial := newDialer(d.allow).dial
+	dial := newDialer(d.allow, nil).dial
 	d.dial = func(ctx context.Context, a netip.AddrPort) (net.Conn, error) {
 		time.Sleep(requestTimeout + time.Second)
 		return dial(ctx, a)
@@ -262,7 +262,7 @@ func TestHandleRelays(t *testing.T) {
 	d := testDialer(t, []string{"echo.test", "127.0.0.1/32"}, map[string][]string{
 		"echo.test": {"127.0.0.1"},
 	})
-	d.dial = newDialer(d.allow).dial
+	d.dial = newDialer(d.allow, nil).dial
 
 	conn := pipe(t, d)
 	assert.NilError(t, handshakeDial(conn, "echo.test", int(addr.Port())))
@@ -312,7 +312,7 @@ func TestDialThroughBridge(t *testing.T) {
 	allow, err := ParseAllowlist([]string{"127.0.0.1"})
 	assert.NilError(t, err)
 
-	d := newDialer(allow)
+	d := newDialer(allow, nil)
 	socket := filepath.Join(t.TempDir(), "net.sock")
 	host, container := net.Pipe()
 

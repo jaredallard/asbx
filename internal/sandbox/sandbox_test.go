@@ -660,6 +660,57 @@ func TestBuildNetworkAllowlistInvalid(t *testing.T) {
 	assert.ErrorContains(t, err, `invalid network_allowlist entry "bad host"`)
 }
 
+// TestBuildNetworkPathAllowlist verifies that network_path_allowlist
+// alone limits the network, points programs at the bundle the CA is
+// added to, and adds its hosts to the allowlist, and that a bad host
+// stops the run.
+func TestBuildNetworkPathAllowlist(t *testing.T) {
+	host := newTestHost(t)
+	host.Config.NetworkPathAllowlist = map[string][]config.PathRule{
+		"github.com": {{Path: "/a/b/**", ReadOnly: true}},
+	}
+
+	agent := &fakeAgent{network: []string{"api.example.com"}}
+	run, err := Build(t.Context(), host, agent, nil)
+	assert.NilError(t, err)
+
+	args := run.Args()
+	assert.Assert(t, slices.Contains(args, "none"), "Build() args = %q", args)
+
+	for _, env := range []string{
+		"ASBX_NET_SOCKET=/run/asbx/net.sock",
+		"SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt",
+		"NODE_EXTRA_CA_CERTS=/etc/ssl/certs/ca-certificates.crt",
+		"REQUESTS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt",
+	} {
+		assert.Assert(t, slices.Contains(args, env), "Build() args = %q, want %s", args, env)
+	}
+
+	network, err := networkAllowlist(host, agent)
+	assert.NilError(t, err)
+	assert.Equal(t, network.PathHosts(), 1)
+	assert.DeepEqual(t, network.InterceptDomains(), []string{"github.com"})
+
+	host.Config.NetworkPathAllowlist = map[string][]config.PathRule{"10.0.0.1": {{Path: "/a"}}}
+
+	_, err = Build(t.Context(), host, agent, nil)
+	assert.ErrorContains(t, err, `invalid network_path_allowlist entry "10.0.0.1"`)
+}
+
+// TestBuildNetworkAllowlistNoCABundle verifies that without
+// network_path_allowlist hosts, the container's CA bundle is left alone.
+func TestBuildNetworkAllowlistNoCABundle(t *testing.T) {
+	host := newTestHost(t)
+	host.Config.NetworkAllowlist = &[]string{"github.com"}
+
+	run, err := Build(t.Context(), host, &fakeAgent{}, nil)
+	assert.NilError(t, err)
+
+	for _, arg := range run.Args() {
+		assert.Assert(t, !strings.HasPrefix(arg, "SSL_CERT_FILE="), "Build() args = %q", run.Args())
+	}
+}
+
 // TestBuildNetworkAllowlistPodman verifies that Podman being enabled
 // with network_allowlist warns that its containers are limited too.
 func TestBuildNetworkAllowlistPodman(t *testing.T) {
