@@ -5,7 +5,7 @@ rg = "16.0.0"
 claude = "2.1.351"
 codex = "0.164.0"
 yq = "4.55.1"
-gh = "2.107.0"
+gh = "2.108.0"
 "forgejo:idlerealm-public/tools" = { version = "1.2.0", api_url = "https://git.rgst.io/api/v1" }
 
 [settings]
