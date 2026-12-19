@@ -118,6 +118,34 @@ type ItemVault struct {
 	Name string `json:"name"`
 }
 
+// FullItem is an item as op item get --format json describes it, with
+// its sections and fields. Its websites, tags and the details op adds
+// to some fields, such as a password's strength or a one-time
+// password's current code, are left out.
+type FullItem struct {
+	Item
+
+	Sections []ItemSection `json:"sections,omitempty"`
+	Fields   []ItemField   `json:"fields,omitempty"`
+}
+
+// ItemSection is a section of a [FullItem], which fields can be in.
+type ItemSection struct {
+	ID    string `json:"id"`
+	Label string `json:"label,omitempty"`
+}
+
+// ItemField is a field of a [FullItem].
+type ItemField struct {
+	ID        string       `json:"id"`
+	Section   *ItemSection `json:"section,omitempty"`
+	Type      string       `json:"type,omitempty"`
+	Purpose   string       `json:"purpose,omitempty"`
+	Label     string       `json:"label,omitempty"`
+	Value     string       `json:"value,omitempty"`
+	Reference string       `json:"reference,omitempty"`
+}
+
 // ListItemsNonInteractive returns every item in every vault, except
 // archived ones. Like [ReadNonInteractive], op can't prompt.
 func ListItemsNonInteractive(ctx context.Context) ([]Item, error) {
@@ -132,6 +160,23 @@ func ListItemsNonInteractive(ctx context.Context) ([]Item, error) {
 	}
 
 	return items, nil
+}
+
+// GetItemNonInteractive returns the item with the ID id in the vault
+// with the ID vaultID, with its fields and their values. Like
+// [ReadNonInteractive], op can't prompt.
+func GetItemNonInteractive(ctx context.Context, id, vaultID string) (*FullItem, error) {
+	out, err := cmdexec.CommandContext(ctx, "op", "item", "get", id, "--vault", vaultID, "--format", "json").Output()
+	if err != nil {
+		return nil, nonInteractive(err)
+	}
+
+	var item FullItem
+	if err := json.Unmarshal(out, &item); err != nil {
+		return nil, fmt.Errorf("unable to parse op item get output: %w", err)
+	}
+
+	return &item, nil
 }
 
 // itemFields is an item as op item get --format json describes it,
@@ -247,8 +292,8 @@ func ItemExists(ctx context.Context, vault, item string) (bool, error) {
 	return false, nil
 }
 
-// itemField is a field of an item template, see itemTemplate.
-type itemField struct {
+// templateField is a field of an item template, see itemTemplate.
+type templateField struct {
 	ID    string `json:"id"`
 	Label string `json:"label"`
 	Type  string `json:"type"`
@@ -258,9 +303,9 @@ type itemField struct {
 // itemTemplate is the JSON template op item create creates an item
 // from.
 type itemTemplate struct {
-	Title    string      `json:"title"`
-	Category string      `json:"category"`
-	Fields   []itemField `json:"fields"`
+	Title    string          `json:"title"`
+	Category string          `json:"category"`
+	Fields   []templateField `json:"fields"`
 }
 
 // CreateItem creates an API Credential item titled item in vault, with
@@ -272,7 +317,7 @@ func CreateItem(ctx context.Context, vault, item, field, value string) error {
 	template, err := json.Marshal(itemTemplate{
 		Title:    item,
 		Category: "API_CREDENTIAL",
-		Fields:   []itemField{{ID: field, Label: field, Type: "CONCEALED", Value: value}},
+		Fields:   []templateField{{ID: field, Label: field, Type: "CONCEALED", Value: value}},
 	})
 	if err != nil {
 		return err

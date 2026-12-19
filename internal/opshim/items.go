@@ -43,9 +43,25 @@ type ListOptions struct {
 	Format string
 }
 
+// checkFormat returns an error if format isn't one --format accepts,
+// human or json. Empty is human.
+func checkFormat(format string) error {
+	if format != "" && format != "human" && format != "json" {
+		return fmt.Errorf("invalid --format %q, expected human or json", format)
+	}
+
+	return nil
+}
+
+// newTable returns a writer to w that aligns tab-separated columns as
+// op does.
+func newTable(w io.Writer) *tabwriter.Writer {
+	return tabwriter.NewWriter(w, 0, 0, 4, ' ', 0)
+}
+
 // writeTable writes items as a table, as op item list does.
 func writeTable(w io.Writer, items []onepassword.Item) error {
-	tw := tabwriter.NewWriter(w, 0, 0, 4, ' ', 0)
+	tw := newTable(w)
 	fmt.Fprintln(tw, "ID\tTITLE\tVAULT\tEDITED")
 	for i := range items {
 		item := &items[i]
@@ -55,14 +71,9 @@ func writeTable(w io.Writer, items []onepassword.Item) error {
 	return tw.Flush()
 }
 
-// writeJSON writes items as a JSON array, as op item list does.
-func writeJSON(w io.Writer, items []onepassword.Item) error {
-	// An empty list is [], not null.
-	if items == nil {
-		items = []onepassword.Item{}
-	}
-
-	b, err := json.MarshalIndent(items, "", "  ")
+// writeJSON writes v as indented JSON, as op does.
+func writeJSON(w io.Writer, v any) error {
+	b, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {
 		return err
 	}
@@ -73,8 +84,8 @@ func writeJSON(w io.Writer, items []onepassword.Item) error {
 
 // ListItems writes the items list lists to w, as op item list does.
 func ListItems(ctx context.Context, list ListItemsFunc, w io.Writer, opts ListOptions) error {
-	if opts.Format != "" && opts.Format != "human" && opts.Format != "json" {
-		return fmt.Errorf("invalid --format %q, expected human or json", opts.Format)
+	if err := checkFormat(opts.Format); err != nil {
+		return err
 	}
 
 	items, err := list(ctx, opts.Vault)
@@ -83,6 +94,11 @@ func ListItems(ctx context.Context, list ListItemsFunc, w io.Writer, opts ListOp
 	}
 
 	if opts.Format == "json" {
+		// An empty list is [], not null.
+		if items == nil {
+			items = []onepassword.Item{}
+		}
+
 		return writeJSON(w, items)
 	}
 

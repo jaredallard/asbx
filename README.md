@@ -27,8 +27,9 @@ from your local machine with sane defaults and low setup cost.
 - Git commit signing works via ssh-agent (e.g., 1Password).
 - Forgejo authentication is passed through via `fj auth token`.
 - GitHub authentication is passed through via `gh auth token`.
-- `op read`, `op run` and `op item list` work in the container through
-  your host's `op`, limited to the secrets you allow if enabled.
+- `op read`, `op run`, `op item list` and `op item get` work in the
+  container through your host's `op`, limited to the secrets you allow
+  if enabled.
 - Clipboard tools (`wl-copy`, `xclip`, `pbcopy`, ...) in the container
   copy to your host's clipboard, and can paste from it if enabled.
 - `xdg-open` in the container opens http(s) URLs, such as logins, in
@@ -186,9 +187,19 @@ allow, so the agent can find what it may read. Only each item's ID,
 title, vault, category and when it was created and edited are shown,
 not its username, websites, tags or other fields.
 
+`op item get <item> [--vault <vault>]` gets an item `op item list`
+would list, by its title or ID, with only the fields whose refs you
+allow. An entry with a query param, such as `?attribute=otp`, doesn't
+allow the field itself, so a one-time password's secret isn't shown;
+use `op read` for its code. Fields that share a ref, such as two with
+the same label, aren't shown either, since `op read` can't tell them
+apart. Secret fields, such as passwords, SSH keys
+and one-time passwords, are only shown with `--format json`. Only
+`--vault` and `--format` are supported.
+
 > [!WARNING]
-> Only `op read`, `op run` and `op item list` are supported in the
-> container.
+> Only `op read`, `op run`, `op item list` and `op item get` are
+> supported in the container.
 
 ### Clipboard
 

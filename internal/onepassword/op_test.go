@@ -231,6 +231,80 @@ func TestListItemsNonInteractiveErrors(t *testing.T) {
 	}
 }
 
+// TestGetItemNonInteractive verifies that the item is got by its ID
+// from its vault, with its sections and fields, but without its tags,
+// websites or the details op adds to fields.
+func TestGetItemNonInteractive(t *testing.T) {
+	cmdexec.UseMockExecutor(t, cmdexec.NewMockExecutor(&cmdexec.MockCommand{
+		Name: "op",
+		Args: []string{"item", "get", "a", "--vault", "v", "--format", "json"},
+		Stdout: []byte(`{"id":"a","title":"github","version":2,"vault":{"id":"v","name":"Dev"},` +
+			`"category":"LOGIN","tags":["work"],"urls":[{"primary":true,"href":"https://github.com"}],` +
+			`"sections":[{"id":"api","label":"API"}],` +
+			`"fields":[{"id":"password","type":"CONCEALED","purpose":"PASSWORD","label":"password",` +
+			`"value":"hunter2","reference":"op://Dev/github/password","password_details":{"strength":"FANTASTIC"}},` +
+			`{"id":"token","section":{"id":"api","label":"API"},"type":"CONCEALED","label":"token",` +
+			`"value":"ghp_x","reference":"op://Dev/github/API/token"}]}`),
+	}))
+
+	got, err := GetItemNonInteractive(t.Context(), "a", "v")
+	assert.NilError(t, err)
+
+	api := ItemSection{ID: "api", Label: "API"}
+	assert.DeepEqual(t, got, &FullItem{
+		Item: Item{
+			ID:       "a",
+			Title:    "github",
+			Version:  2,
+			Vault:    ItemVault{ID: "v", Name: "Dev"},
+			Category: "LOGIN",
+		},
+		Sections: []ItemSection{api},
+		Fields: []ItemField{
+			{
+				ID: "password", Type: "CONCEALED", Purpose: "PASSWORD", Label: "password",
+				Value: "hunter2", Reference: "op://Dev/github/password",
+			},
+			{
+				ID: "token", Section: &api, Type: "CONCEALED", Label: "token",
+				Value: "ghp_x", Reference: "op://Dev/github/API/token",
+			},
+		},
+	})
+}
+
+// TestGetItemNonInteractiveErrors verifies that op failing, with why it
+// did, or output that can't be parsed is an error.
+func TestGetItemNonInteractiveErrors(t *testing.T) {
+	tests := []struct {
+		name string
+		cmd  *cmdexec.MockCommand
+		want string
+	}{
+		{
+			name: "CommandFails",
+			cmd:  &cmdexec.MockCommand{Err: &exec.ExitError{Stderr: []byte("[ERROR] not signed in\n")}},
+			want: "[ERROR] not signed in",
+		},
+		{
+			name: "Malformed",
+			cmd:  &cmdexec.MockCommand{Stdout: []byte("not json")},
+			want: "unable to parse op item get output",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tt.cmd.Name = "op"
+			tt.cmd.Args = []string{"item", "get", "a", "--vault", "v", "--format", "json"}
+			cmdexec.UseMockExecutor(t, cmdexec.NewMockExecutor(tt.cmd))
+
+			got, err := GetItemNonInteractive(t.Context(), "a", "v")
+			assert.ErrorContains(t, err, tt.want, "GetItemNonInteractive() = %v", got)
+		})
+	}
+}
+
 // TestFieldRefsNonInteractive verifies that the items are given to op
 // on stdin, and that the refs of their fields are returned by item,
 // whether op writes one item after another or an array of them.

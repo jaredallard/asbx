@@ -16,7 +16,8 @@
 // SPDX-License-Identifier: GPL-3.0
 
 // Package opshim implements the op commands that work inside the
-// sandbox, op read, op run and op item list, on top of the op bridge.
+// sandbox, op read, op run, op item list and op item get, on top of the
+// op bridge.
 package opshim
 
 import (

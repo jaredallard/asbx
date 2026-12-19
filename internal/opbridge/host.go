@@ -45,6 +45,10 @@ type OP interface {
 	// FieldRefs returns the op:// refs of each of items' fields, by
 	// item ID.
 	FieldRefs(ctx context.Context, items []onepassword.Item) (map[string][]string, error)
+
+	// GetItem returns the item with the ID id, in the vault with the ID
+	// vaultID, with its fields and their values.
+	GetItem(ctx context.Context, id, vaultID string) (*onepassword.FullItem, error)
 }
 
 // hostOP is the [OP] that runs op on the host, without prompting.
@@ -65,9 +69,14 @@ func (hostOP) FieldRefs(ctx context.Context, items []onepassword.Item) (map[stri
 	return onepassword.FieldRefsNonInteractive(ctx, items)
 }
 
+// GetItem implements [OP].
+func (hostOP) GetItem(ctx context.Context, id, vaultID string) (*onepassword.FullItem, error) {
+	return onepassword.GetItemNonInteractive(ctx, id, vaultID)
+}
+
 // Service is what the container calls on the host: op, which only reads
-// the refs its allowlist allows and only lists items with a field it
-// allows.
+// the refs its allowlist allows, only lists and gets items with a field
+// it allows, and only gives the fields whose values it allows.
 type Service struct {
 	ctx   context.Context //nolint:containedctx // Why: net/rpc methods have no context of their own.
 	allow *Allowlist
@@ -98,7 +107,9 @@ func (s *Service) Read(args *ReadArgs, reply *string) error {
 
 // ListItems sets reply to the items with a field that's allowed.
 func (s *Service) ListItems(args *ListArgs, reply *[]onepassword.Item) error {
-	items, err := allowedItems(s.ctx, s.op, s.allow, args.Vault)
+	items, err := allowedItems(s.ctx, s.op, s.allow, func(i *onepassword.Item) bool {
+		return inVault(i, args.Vault)
+	})
 	if err != nil {
 		return err
 	}
@@ -108,9 +119,22 @@ func (s *Service) ListItems(args *ListArgs, reply *[]onepassword.Item) error {
 	return nil
 }
 
+// GetItem sets reply to the item args asks for, with only the fields
+// whose values are allowed, if it has a field that's allowed.
+func (s *Service) GetItem(args *GetArgs, reply *onepassword.FullItem) error {
+	item, err := allowedItem(s.ctx, s.op, s.allow, args.Vault, args.Item)
+	if err != nil {
+		return err
+	}
+
+	*reply = *item
+
+	return nil
+}
+
 // Run serves the bridge in container until ctx is canceled, with the
-// host's op, which only reads refs allow allows and only lists items
-// with a field it allows. The container's calls are inside TLS, as
+// host's op, which only reads refs allow allows and only lists and gets
+// items with a field it allows. The container's calls are inside TLS, as
 // tlsConfig describes it.
 func Run(ctx context.Context, container string, tlsConfig *tls.Config, allow *Allowlist) {
 	stdiobridge.Run(ctx, container, []string{"asbx-op", "bridge"}, tlsConfig, maxRequest, func(srv *rpc.Server) error {

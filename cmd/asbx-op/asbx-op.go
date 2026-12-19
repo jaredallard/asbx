@@ -17,7 +17,7 @@
 
 // Package main implements asbx-op. It reads secrets through the host's
 // op, limited to the refs the host allows, and only supports op read,
-// op run and op item list.
+// op run, op item list and op item get.
 package main
 
 import (
@@ -97,6 +97,20 @@ func runCommand() *cli.Command {
 	}
 }
 
+// rejectUnsupported returns an error if one of unsupported, op's
+// options for the command it calls name that asbx accepts so that using
+// one says it isn't supported, is set on cmd. Only --vault and --format
+// are.
+func rejectUnsupported(cmd *cli.Command, name string, unsupported []cli.Flag) error {
+	for _, flag := range unsupported {
+		if flagName := flag.Names()[0]; cmd.IsSet(flagName) {
+			return fmt.Errorf("%s --%s isn't supported in asbx, only --vault and --format are", name, flagName)
+		}
+	}
+
+	return nil
+}
+
 // listItems lists the items with a field the container may read
 // through the bridge, when it's enabled.
 func listItems(ctx context.Context, vault string) ([]onepassword.Item, error) {
@@ -125,10 +139,8 @@ func itemListCommand() *cli.Command {
 			&cli.StringFlag{Name: "format", Value: "human", Usage: "Write the items as human or json"},
 		}, unsupported...),
 		Action: func(ctx context.Context, cmd *cli.Command) error {
-			for _, flag := range unsupported {
-				if name := flag.Names()[0]; cmd.IsSet(name) {
-					return fmt.Errorf("op item list --%s isn't supported in asbx, only --vault and --format are", name)
-				}
+			if err := rejectUnsupported(cmd, "op item list", unsupported); err != nil {
+				return err
 			}
 
 			return opshim.ListItems(ctx, listItems, os.Stdout, opshim.ListOptions{
@@ -139,18 +151,69 @@ func itemListCommand() *cli.Command {
 	}
 }
 
-// itemCommand is op item, of which only op item list is supported.
+// getItem gets an item, with only the fields the container may read,
+// through the bridge, when it's enabled.
+func getItem(ctx context.Context, item, vault string) (*onepassword.FullItem, error) {
+	return opbridge.GetItem(ctx, os.Getenv(opbridge.SocketEnv), item, vault)
+}
+
+// itemGetCommand is op item get.
+func itemGetCommand() *cli.Command {
+	// op's other options, which are accepted so that using one says it
+	// isn't supported, rather than that it doesn't exist.
+	unsupported := []cli.Flag{
+		&cli.StringFlag{Name: "fields", Hidden: true},
+		&cli.BoolFlag{Name: "reveal", Hidden: true},
+		&cli.BoolFlag{Name: "otp", Hidden: true},
+		&cli.BoolFlag{Name: "share-link", Hidden: true},
+		&cli.BoolFlag{Name: "include-archive", Hidden: true},
+	}
+
+	return &cli.Command{
+		Name:      "get",
+		Usage:     "Get an item, with only the fields you may read",
+		ArgsUsage: "<item>",
+		Description: "Only --vault and --format are supported, op's other options, such as --fields, aren't. " +
+			"Secret fields, such as passwords, SSH keys and one-time passwords, are only shown with --format json, or with op read.",
+		Flags: append([]cli.Flag{
+			&cli.StringFlag{Name: "vault", Usage: "Only look for the item in this vault"},
+			&cli.StringFlag{Name: "format", Value: "human", Usage: "Write the item as human or json"},
+		}, unsupported...),
+		Action: func(ctx context.Context, cmd *cli.Command) error {
+			if err := rejectUnsupported(cmd, "op item get", unsupported); err != nil {
+				return err
+			}
+
+			if cmd.NArg() != 1 {
+				return errors.New("expected a single item, by its title or ID")
+			}
+
+			item := cmd.Args().First()
+			if item == "-" {
+				return errors.New("op item get - isn't supported in asbx, give a single item by its title or ID")
+			}
+
+			return opshim.GetItem(ctx, getItem, os.Stdout, item, opshim.GetOptions{
+				Vault:  cmd.String("vault"),
+				Format: cmd.String("format"),
+			})
+		},
+	}
+}
+
+// itemCommand is op item, of which only op item list and op item get
+// are supported.
 func itemCommand() *cli.Command {
 	return &cli.Command{
 		Name:     "item",
-		Usage:    "Work with items, of which only listing them is supported",
-		Commands: []*cli.Command{itemListCommand()},
+		Usage:    "Work with items, of which only listing and getting them is supported",
+		Commands: []*cli.Command{itemListCommand(), itemGetCommand()},
 		Action: func(_ context.Context, cmd *cli.Command) error {
 			if !cmd.Args().Present() {
 				return cli.ShowSubcommandHelp(cmd)
 			}
 
-			return fmt.Errorf("op item %s isn't supported in asbx, only op item list is", cmd.Args().First())
+			return fmt.Errorf("op item %s isn't supported in asbx, only op item list and op item get are", cmd.Args().First())
 		},
 	}
 }
@@ -181,7 +244,7 @@ func main() {
 				return cli.ShowRootCommandHelp(cmd)
 			}
 
-			return fmt.Errorf("op %s isn't supported in asbx, only op read, op run and op item list are", cmd.Args().First())
+			return fmt.Errorf("op %s isn't supported in asbx, only op read, op run, op item list and op item get are", cmd.Args().First())
 		},
 
 		// We handle them separately.

@@ -38,8 +38,8 @@ const SocketEnv = "ASBX_OP_SOCKET"
 // Socket is where the bridge listens inside the container.
 const Socket = "/run/asbx/op.sock"
 
-// ErrUnavailable is returned by [Read] and [ListItems] when the bridge
-// isn't enabled.
+// ErrUnavailable is returned by [Read], [ListItems] and [GetItem] when
+// the bridge isn't enabled.
 var ErrUnavailable = errors.New("op isn't available in this sandbox, set op_allowed_secret_refs in asbx's configuration")
 
 // ReadFunc reads the secret at an op:// ref.
@@ -53,6 +53,16 @@ type ReadArgs struct {
 // ListArgs are the arguments of [Service.ListItems].
 type ListArgs struct {
 	// Vault, when set, narrows the items to the vault with this name or
+	// ID.
+	Vault string
+}
+
+// GetArgs are the arguments of [Service.GetItem].
+type GetArgs struct {
+	// Item is the title or ID of the item.
+	Item string
+
+	// Vault, when set, narrows the item to the vault with this name or
 	// ID.
 	Vault string
 }
@@ -84,4 +94,22 @@ func ListItems(ctx context.Context, socket, vault string) ([]onepassword.Item, e
 	err := stdiobridge.Call(ctx, socket, serviceName+".ListItems", &ListArgs{Vault: vault}, &items)
 
 	return items, err
+}
+
+// GetItem returns the item titled, or with the ID, item, only from the
+// vault with the name or ID vault, if it's set, with only the fields
+// the container may read. It's got by the host's op through the bridge
+// at socket. An empty socket means the bridge isn't enabled, which is
+// [ErrUnavailable].
+func GetItem(ctx context.Context, socket, item, vault string) (*onepassword.FullItem, error) {
+	if socket == "" {
+		return nil, ErrUnavailable
+	}
+
+	var got onepassword.FullItem
+	if err := stdiobridge.Call(ctx, socket, serviceName+".GetItem", &GetArgs{Item: item, Vault: vault}, &got); err != nil {
+		return nil, err
+	}
+
+	return &got, nil
 }
