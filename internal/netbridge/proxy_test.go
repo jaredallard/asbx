@@ -28,6 +28,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strconv"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -53,10 +54,33 @@ func startProxy(t *testing.T, target string) string {
 	assert.NilError(t, err)
 
 	go func() {
-		_ = ServeProxy(t.Context(), l, dial, t.Logf)
+		_ = ServeProxy(t.Context(), l, dial, testLogf(t))
 	}()
 
 	return l.Addr().String()
+}
+
+// testLogf returns a [testing.T.Logf] that drops what's logged once the
+// test is over, which would panic: the proxy's connections can outlive
+// the test.
+func testLogf(t *testing.T) func(format string, args ...any) {
+	t.Helper()
+
+	var mu sync.Mutex
+	done := false
+	t.Cleanup(func() {
+		mu.Lock()
+		defer mu.Unlock()
+		done = true
+	})
+
+	return func(format string, args ...any) {
+		mu.Lock()
+		defer mu.Unlock()
+		if !done {
+			t.Logf(format, args...)
+		}
+	}
 }
 
 // newServer returns an HTTP server that answers with the path it was
@@ -289,7 +313,7 @@ func TestServeProxyRetriesAccept(t *testing.T) {
 
 	done := make(chan error, 1)
 	go func() {
-		done <- ServeProxy(t.Context(), l, dial, t.Logf)
+		done <- ServeProxy(t.Context(), l, dial, testLogf(t))
 	}()
 
 	_, code := socksConnect(t, inner.Addr().String(), "denied.test", 443)
