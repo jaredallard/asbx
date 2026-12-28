@@ -6,7 +6,7 @@ FROM --platform=$BUILDPLATFORM ubuntu:resolute AS openssh
 SHELL [ "/usr/bin/env", "bash", "-c" ]
 
 # The openssh/openssh-portable tag to build, (e.g., V_10_6_P2 is 10.6p2).
-ARG OPENSSH_TAG=V_10_6_P2
+ARG OPENSSH_TAG=V_10_7_P1
 ARG OPENSSH_RELEASE_KEY=7168B983815A5EEF59A4ADFD2A3F414E736060BA
 
 ARG TARGETARCH
