@@ -55,8 +55,11 @@ RUN <<EOF
 	gpg --batch --export "$OPENSSH_RELEASE_KEY" >trusted.gpg
 	gpgv --keyring ./trusted.gpg "openssh-$version.tar.gz.asc" "openssh-$version.tar.gz"
 
-	tar xzf "openssh-$version.tar.gz"
-	cd "openssh-$version"
+	# The top-level directory doesn't always match the version (10.7p2
+	# ships as openssh-10.7p1), so don't depend on its name.
+	mkdir src
+	tar xzf "openssh-$version.tar.gz" -C src --strip-components=1
+	cd src
 
 	./configure --build="$build" --host="$host" \
 		--prefix=/usr/local --sysconfdir=/etc/ssh --disable-strip
