@@ -45,14 +45,14 @@ from your local machine with sane defaults and low setup cost.
 Install the latest release via [mise](https://mise.jdx.dev):
 
 ```bash
-mise use -g 'forgejo:jaredallard/asbx[api_url=https://git.rgst.io/api/v1,asset_pattern=asbx]'
+mise use -g 'forgejo:jaredallard/asbx[api_url=https://git.rgst.io/api/v1]'
 ```
 
 Or add it to your mise config:
 
 ```toml
 [tools]
-"forgejo:jaredallard/asbx" = { version = "latest", api_url = "https://git.rgst.io/api/v1", asset_pattern = "asbx" }
+"forgejo:jaredallard/asbx" = { version = "latest", api_url = "https://git.rgst.io/api/v1" }
 ```
 
 Or via [Homebrew](https://brew.sh):
@@ -68,7 +68,7 @@ brew install --cask jaredallard/tap/asbx
 Install `asbx` via `mise`:
 
 ```bash
-mise use -g 'forgejo:jaredallard/asbx[api_url=https://git.rgst.io/api/v1,asset_pattern=asbx]'
+mise use -g 'forgejo:jaredallard/asbx[api_url=https://git.rgst.io/api/v1]'
 ```
 
 Or via [Homebrew](https://brew.sh):
